@@ -1,0 +1,15 @@
+﻿.gradle/
+build/
+bin/
+out/
+.idea/
+.vscode/
+*.iml
+*.log
+logs/
+run/
+plugins/
+data.yml
+.DS_Store
+Thumbs.db
+desktop.ini

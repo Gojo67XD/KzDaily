@@ -1,0 +1,18 @@
+name: KzDaily
+version: '1.0.0'
+main: com.kzdaily.KzDailyPlugin
+api-version: '26.3'
+folia-supported: true
+author: Kz1eu
+description: Tracks eligible daily and total player playtime.
+
+commands:
+  kzdaily:
+    description: View eligible playtime, plugin information, and version.
+    usage: /kzdaily [info|version|time|stats <online-player>]
+    aliases: [dailytime]
+
+permissions:
+  kzdaily.admin:
+    description: Allows viewing diagnostics for online players.
+    default: op

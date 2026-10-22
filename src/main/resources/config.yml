@@ -1,0 +1,5 @@
+# KzDaily configuration
+
+# "system" uses the JVM's configured timezone.
+# You can also specify an explicit zone, such as "Asia/Karachi".
+timezone: system
