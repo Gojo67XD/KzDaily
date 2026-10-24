@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.time.LocalDate;
 import java.util.Map;
 import java.util.UUID;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 
@@ -162,4 +163,30 @@ public final class DailyDataStore {
             );
         }
     }
+
+    public Set<UUID> getTrackedPlayerIds() {
+    return Set.copyOf(players.keySet());
+}
+
+public String getLastKnownName(UUID uuid) {
+    PlayerDailyData playerData = players.get(uuid);
+
+    if (playerData == null) {
+        return null;
+    }
+
+    return playerData.getLastKnownName();
+}
+
+public Set<LocalDate> getTrackedDates(UUID uuid) {
+    PlayerDailyData playerData = players.get(uuid);
+
+    if (playerData == null) {
+        return Set.of();
+    }
+
+    return Set.copyOf(
+            playerData.getDailySecondsSnapshot().keySet()
+    );
+}
 }

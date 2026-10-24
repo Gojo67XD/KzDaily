@@ -12,6 +12,7 @@ public final class KzDailyPlugin extends JavaPlugin {
     private DailyDataStore dataStore;
     private PlayerSessionTracker tracker;
     private ScheduledTask saveTask;
+    private KzDailyAPI api;
 
     @Override
     public void onEnable() {
@@ -21,6 +22,7 @@ public final class KzDailyPlugin extends JavaPlugin {
         dataStore.load();
 
         tracker = new PlayerSessionTracker(this, dataStore);
+        api = new KzDailyAPI(this);
 
         getServer().getPluginManager().registerEvents(
                 new PlayerActivityListener(tracker),
@@ -89,5 +91,9 @@ getCommand("kzdaily").setTabCompleter(dailyCommand);
 
     public DailyDataStore getDataStore() {
         return dataStore;
+    }
+
+    public KzDailyAPI getApi() {
+    return api;
     }
 }

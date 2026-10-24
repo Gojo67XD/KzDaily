@@ -243,4 +243,26 @@ public long getSessionSeconds(UUID uuid) {
             endSession(uuid);
         }
     }
+
+    public long getSeconds(UUID uuid, LocalDate date) {
+    if (uuid == null || date == null) {
+        return 0L;
+    }
+
+    Session session = sessions.get(uuid);
+
+    if (session != null) {
+        synchronized (session) {
+            if (sessions.get(uuid) == session) {
+                accountUntil(session, currentSecond());
+            }
+        }
+    }
+
+    return dataStore.getSeconds(uuid, date);
+}
+
+public ZoneId getZoneId() {
+    return zone;
+}
 }
