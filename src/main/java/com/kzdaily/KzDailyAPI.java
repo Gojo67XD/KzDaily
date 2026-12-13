@@ -11,13 +11,23 @@ import java.util.UUID;
  */
 public final class KzDailyAPI {
 
-    private static final long REQUIRED_DAILY_SECONDS = 600L;
+    private final long requiredDailySeconds;
 
     private final KzDailyPlugin plugin;
 
     KzDailyAPI(KzDailyPlugin plugin) {
-        this.plugin = plugin;
-    }
+    this.plugin = plugin;
+
+    long requiredMinutes = Math.max(
+            1,
+            plugin.getConfig().getLong(
+                    "required-daily-minutes",
+                    10
+            )
+    );
+
+    this.requiredDailySeconds = requiredMinutes * 60L;
+}
 
     /**
      * Returns eligible playtime for a player on a specific calendar date.
@@ -36,14 +46,14 @@ public final class KzDailyAPI {
      */
     public boolean isQualified(UUID playerId, LocalDate date) {
         return getEligibleSeconds(playerId, date)
-                >= REQUIRED_DAILY_SECONDS;
+                >= requiredDailySeconds;
     }
 
     /**
      * Returns the required eligible seconds per calendar day.
      */
     public long getRequiredDailySeconds() {
-        return REQUIRED_DAILY_SECONDS;
+        return requiredDailySeconds;
     }
 
     /**

@@ -4,6 +4,7 @@ package com.kzdaily;
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
+import com.kzdaily.placeholder.KzDailyExpansion;
 
 import java.util.concurrent.TimeUnit;
 
@@ -23,6 +24,12 @@ public final class KzDailyPlugin extends JavaPlugin {
 
         tracker = new PlayerSessionTracker(this, dataStore);
         api = new KzDailyAPI(this);
+        if (getServer().getPluginManager().getPlugin("PlaceholderAPI") != null) {
+    new KzDailyExpansion(this, api).register();
+    getLogger().info("KzDaily PlaceholderAPI expansion registered.");
+} else {
+    getLogger().info("PlaceholderAPI not found. Placeholders are disabled.");
+}
 
         getServer().getPluginManager().registerEvents(
                 new PlayerActivityListener(tracker),

@@ -139,10 +139,14 @@ public final class KzDailyCommand
                         + "Tracks eligible player playtime."
         );
 
+        long requiredSeconds = getRequiredDailySeconds();
+
         sender.sendMessage(
-                ChatColor.YELLOW + "Daily requirement: "
-                        + ChatColor.WHITE + "10 minutes (600 seconds)"
-        );
+            ChatColor.YELLOW + "Daily requirement: "
+                + ChatColor.WHITE
+                + formatTime(requiredSeconds)
+                + " (" + requiredSeconds + " seconds)"
+      );
 
         sender.sendMessage(
                 ChatColor.YELLOW + "AFK timeout: "
@@ -193,15 +197,33 @@ public final class KzDailyCommand
                         + ChatColor.GREEN + formatTime(todaySeconds)
         );
 
+        long requiredSeconds = getRequiredDailySeconds();
+        boolean qualified = todaySeconds >= requiredSeconds;
+
         sender.sendMessage(
-                ChatColor.GRAY + "Daily qualification: "
-                        + (todaySeconds >= 600
-                        ? ChatColor.GREEN
-                        + "Qualified (10-minute minimum)"
-                        : ChatColor.YELLOW
-                        + "Not yet qualified (10-minute minimum)")
-        );
+              ChatColor.GRAY + "Daily qualification: "
+                + (qualified
+                ? ChatColor.GREEN
+                + "Qualified (" + formatTime(requiredSeconds)
+                + " minimum)"
+                : ChatColor.YELLOW
+                + "Not yet qualified ("
+                + formatTime(requiredSeconds)
+                + " minimum)")
+    );
     }
+
+    private long getRequiredDailySeconds() {
+    long requiredMinutes = Math.max(
+            1,
+            plugin.getConfig().getLong(
+                    "required-daily-minutes",
+                    10
+            )
+    );
+
+    return requiredMinutes * 60L;
+}
 
     private String formatTime(long seconds) {
         long hours = seconds / 3600;

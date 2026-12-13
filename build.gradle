@@ -4,18 +4,25 @@ plugins {
 }
 
 group = 'com.kzdaily'
-version = '1.0.0'
+version = '2.0.0'
 
 repositories {
     maven {
         name = 'papermc'
         url = 'https://repo.papermc.io/repository/maven-public/'
     }
+
+    maven {
+        name = 'placeholderapi'
+        url = 'https://repo.extendedclip.com/releases/'
+    }
+
     mavenCentral()
 }
 
 dependencies {
     compileOnly 'io.papermc.paper:paper-api:26.3.build.+'
+    compileOnly 'me.clip:placeholderapi:2.11.6'
 
     testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.13.4'

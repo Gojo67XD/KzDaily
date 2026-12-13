@@ -61,6 +61,7 @@ public final class DailyDataStore {
                 PlayerDailyData playerData =
                         new PlayerDailyData(uuid, name);
 
+                // Load daily eligible seconds.
                 ConfigurationSection days =
                         section.getConfigurationSection("days");
 
@@ -73,9 +74,33 @@ public final class DailyDataStore {
                             if (seconds >= 0) {
                                 playerData.loadDailySeconds(date, seconds);
                             }
+
                         } catch (RuntimeException exception) {
                             plugin.getLogger().warning(
                                     "Skipping invalid date '" + dateText
+                                            + "' for player " + uuid
+                            );
+                        }
+                    }
+                }
+
+                // Load dates when qualification notifications were sent.
+                ConfigurationSection notifications =
+                        section.getConfigurationSection(
+                                "qualification-notifications"
+                        );
+
+                if (notifications != null) {
+                    for (String dateText : notifications.getKeys(false)) {
+                        try {
+                            LocalDate date = LocalDate.parse(dateText);
+
+                            playerData.loadQualificationNotification(date);
+
+                        } catch (RuntimeException exception) {
+                            plugin.getLogger().warning(
+                                    "Skipping invalid qualification notification "
+                                            + "date '" + dateText
                                             + "' for player " + uuid
                             );
                         }
@@ -122,6 +147,7 @@ public final class DailyDataStore {
 
     public synchronized void save() {
         YamlConfiguration config = new YamlConfiguration();
+
         ConfigurationSection playerSection =
                 config.createSection("players");
 
@@ -133,6 +159,7 @@ public final class DailyDataStore {
 
             section.set("name", playerData.getLastKnownName());
 
+            // Save daily eligible seconds.
             ConfigurationSection days =
                     section.createSection("days");
 
@@ -140,6 +167,18 @@ public final class DailyDataStore {
                     playerData.getDailySecondsSnapshot().entrySet()) {
 
                 days.set(entry.getKey().toString(), entry.getValue());
+            }
+
+            // Save qualification notification dates.
+            ConfigurationSection notifications =
+                    section.createSection(
+                            "qualification-notifications"
+                    );
+
+            for (LocalDate date :
+                    playerData.getQualificationNotificationsSnapshot()) {
+
+                notifications.set(date.toString(), true);
             }
         }
 
@@ -165,28 +204,28 @@ public final class DailyDataStore {
     }
 
     public Set<UUID> getTrackedPlayerIds() {
-    return Set.copyOf(players.keySet());
-}
-
-public String getLastKnownName(UUID uuid) {
-    PlayerDailyData playerData = players.get(uuid);
-
-    if (playerData == null) {
-        return null;
+        return Set.copyOf(players.keySet());
     }
 
-    return playerData.getLastKnownName();
-}
+    public String getLastKnownName(UUID uuid) {
+        PlayerDailyData playerData = players.get(uuid);
 
-public Set<LocalDate> getTrackedDates(UUID uuid) {
-    PlayerDailyData playerData = players.get(uuid);
+        if (playerData == null) {
+            return null;
+        }
 
-    if (playerData == null) {
-        return Set.of();
+        return playerData.getLastKnownName();
     }
 
-    return Set.copyOf(
-            playerData.getDailySecondsSnapshot().keySet()
-    );
-}
+    public Set<LocalDate> getTrackedDates(UUID uuid) {
+        PlayerDailyData playerData = players.get(uuid);
+
+        if (playerData == null) {
+            return Set.of();
+        }
+
+        return Set.copyOf(
+                playerData.getDailySecondsSnapshot().keySet()
+        );
+    }
 }

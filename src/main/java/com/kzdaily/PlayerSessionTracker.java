@@ -1,6 +1,7 @@
 
 package com.kzdaily;
 
+import org.bukkit.ChatColor;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
@@ -26,13 +27,19 @@ public final class PlayerSessionTracker {
             new ConcurrentHashMap<>();
 
     private static final class Session {
+        private final Player player;
         private final PlayerDailyData playerData;
         private long lastAccountedSecond;
         private long lastActivitySecond;
         private long totalActiveSeconds;
         private ScheduledTask task;
 
-        private Session(PlayerDailyData playerData, long now) {
+        private Session(
+                Player player,
+                PlayerDailyData playerData,
+                long now
+        ) {
+            this.player = player;
             this.playerData = playerData;
             this.lastAccountedSecond = now;
             this.lastActivitySecond = now;
@@ -77,7 +84,7 @@ public final class PlayerSessionTracker {
         PlayerDailyData playerData =
                 dataStore.getOrCreate(uuid, player.getName());
 
-        Session newSession = new Session(playerData, now);
+        Session newSession = new Session(player, playerData, now);
         Session oldSession = sessions.put(uuid, newSession);
 
         if (oldSession != null && oldSession.task != null) {
@@ -88,16 +95,14 @@ public final class PlayerSessionTracker {
          * Schedule on the player's entity scheduler.
          * This is important for Folia-derived servers such as Canvas.
          */
-        
-newSession.task = player.getScheduler().runAtFixedRate(
-        plugin,
-        task -> tick(uuid, newSession),
-        () -> endSession(uuid, newSession),
-        20L,
-        20L
 
-);
-
+        newSession.task = player.getScheduler().runAtFixedRate(
+                plugin,
+                task -> tick(uuid, newSession),
+                () -> endSession(uuid, newSession),
+                20L,
+                20L
+        );
     }
 
     public void markActivity(UUID uuid) {
@@ -130,34 +135,97 @@ newSession.task = player.getScheduler().runAtFixedRate(
             }
 
             accountUntil(session, currentSecond());
+
+            // Check qualification after accounting eligible seconds.
+            checkQualificationNotification(session);
         }
     }
 
-    
-private void accountUntil(Session session, long now) {
-    Map<LocalDate, Long> credited =
-            EligibleTimeCalculator.splitEligibleSeconds(
-                    session.lastAccountedSecond,
-                    now,
-                    session.lastActivitySecond,
-                    AFK_TIMEOUT_SECONDS,
-                    zone
-            );
+    private void accountUntil(Session session, long now) {
+        Map<LocalDate, Long> credited =
+                EligibleTimeCalculator.splitEligibleSeconds(
+                        session.lastAccountedSecond,
+                        now,
+                        session.lastActivitySecond,
+                        AFK_TIMEOUT_SECONDS,
+                        zone
+                );
 
-    for (Map.Entry<LocalDate, Long> entry : credited.entrySet()) {
-        long seconds = entry.getValue();
+        for (Map.Entry<LocalDate, Long> entry : credited.entrySet()) {
+            long seconds = entry.getValue();
 
-        session.playerData.addSeconds(entry.getKey(), seconds);
-        session.totalActiveSeconds += seconds;
+            session.playerData.addSeconds(entry.getKey(), seconds);
+            session.totalActiveSeconds += seconds;
+        }
+
+        // Move past any uncredited AFK interval.
+        session.lastAccountedSecond = Math.max(
+                session.lastAccountedSecond,
+                now
+        );
     }
 
-    // Move past any uncredited AFK interval.
-    session.lastAccountedSecond = Math.max(
-            session.lastAccountedSecond,
-            now
-    );
-}
+    private void checkQualificationNotification(Session session) {
+        if (!session.player.isOnline()) {
+            return;
+        }
 
+        // Read the configured daily requirement.
+        long requiredMinutes = Math.max(
+                1L,
+                plugin.getConfig().getLong(
+                        "required-daily-minutes", 10L
+                )
+        );
+
+        long requiredSeconds = requiredMinutes * 60L;
+
+        // Get today's date using the configured timezone.
+        LocalDate today = Instant.now()
+                .atZone(zone)
+                .toLocalDate();
+
+        // Check whether the player has reached today's requirement.
+        long todaySeconds = session.playerData.getSeconds(today);
+
+        if (todaySeconds < requiredSeconds) {
+            return;
+        }
+
+        // Check whether the notification has already been sent today.
+        if (session.playerData.hasQualificationNotificationSent(today)) {
+            return;
+        }
+
+        // Check whether notifications are enabled.
+        if (!plugin.getConfig().getBoolean(
+                "notifications.daily-qualification.enabled", true
+        )) {
+            return;
+        }
+
+        String message = plugin.getConfig().getString(
+                "notifications.daily-qualification.message",
+                "&a&lDaily Qualification! &7You've completed today's playtime requirement."
+        );
+
+        if (message == null || message.isBlank()) {
+            return;
+        }
+
+        // Mark the notification before sending it to prevent duplicates.
+        if (!session.playerData.markQualificationNotificationSent(today)) {
+            return;
+        }
+
+        // Persist the notification date.
+        dataStore.save();
+
+        // Send the message on the player's entity scheduler.
+        session.player.sendMessage(
+                ChatColor.translateAlternateColorCodes('&', message)
+        );
+    }
 
     public void endSession(UUID uuid) {
         Session session = sessions.get(uuid);
@@ -182,42 +250,40 @@ private void accountUntil(Session session, long now) {
         }
     }
 
-    
-
     public long getTodaySeconds(UUID uuid) {
-    Session session = sessions.get(uuid);
+        Session session = sessions.get(uuid);
 
-    if (session != null) {
-        synchronized (session) {
-            if (sessions.get(uuid) == session) {
-                accountUntil(session, currentSecond());
+        if (session != null) {
+            synchronized (session) {
+                if (sessions.get(uuid) == session) {
+                    accountUntil(session, currentSecond());
+                }
             }
         }
+
+        LocalDate today = Instant.now()
+                .atZone(zone)
+                .toLocalDate();
+
+        return dataStore.getSeconds(uuid, today);
     }
 
-    LocalDate today = Instant.now()
-            .atZone(zone)
-            .toLocalDate();
+    public long getSessionSeconds(UUID uuid) {
+        Session session = sessions.get(uuid);
 
-    return dataStore.getSeconds(uuid, today);
-}
-
-public long getSessionSeconds(UUID uuid) {
-    Session session = sessions.get(uuid);
-
-    if (session == null) {
-        return 0L;
-    }
-
-    synchronized (session) {
-        if (sessions.get(uuid) != session) {
+        if (session == null) {
             return 0L;
         }
 
-        accountUntil(session, currentSecond());
-        return session.totalActiveSeconds;
+        synchronized (session) {
+            if (sessions.get(uuid) != session) {
+                return 0L;
+            }
+
+            accountUntil(session, currentSecond());
+            return session.totalActiveSeconds;
+        }
     }
-}
 
     public boolean isAfk(UUID uuid) {
         Session session = sessions.get(uuid);
@@ -245,24 +311,24 @@ public long getSessionSeconds(UUID uuid) {
     }
 
     public long getSeconds(UUID uuid, LocalDate date) {
-    if (uuid == null || date == null) {
-        return 0L;
-    }
+        if (uuid == null || date == null) {
+            return 0L;
+        }
 
-    Session session = sessions.get(uuid);
+        Session session = sessions.get(uuid);
 
-    if (session != null) {
-        synchronized (session) {
-            if (sessions.get(uuid) == session) {
-                accountUntil(session, currentSecond());
+        if (session != null) {
+            synchronized (session) {
+                if (sessions.get(uuid) == session) {
+                    accountUntil(session, currentSecond());
+                }
             }
         }
+
+        return dataStore.getSeconds(uuid, date);
     }
 
-    return dataStore.getSeconds(uuid, date);
-}
-
-public ZoneId getZoneId() {
-    return zone;
-}
+    public ZoneId getZoneId() {
+        return zone;
+    }
 }

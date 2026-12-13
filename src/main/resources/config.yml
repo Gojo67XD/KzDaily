@@ -3,3 +3,7 @@
 # "system" uses the JVM's configured timezone.
 # You can also specify an explicit zone, such as "Asia/Karachi".
 timezone: system
+notifications:
+  daily-qualification:
+    enabled: true
+    message: "&a&lDaily Qualification! &7You've completed today's playtime requirement."

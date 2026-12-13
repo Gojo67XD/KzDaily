@@ -5,12 +5,16 @@ import java.time.LocalDate;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.HashSet;
+import java.util.Set;
 
 public final class PlayerDailyData {
 
     private final UUID uuid;
     private String lastKnownName;
     private final Map<LocalDate, Long> dailySeconds = new TreeMap<>();
+    private final Set<LocalDate> qualificationNotificationsSent =
+        new HashSet<>();
 
     public PlayerDailyData(UUID uuid, String lastKnownName) {
         this.uuid = uuid;
@@ -59,4 +63,33 @@ public final class PlayerDailyData {
             dailySeconds.put(date, seconds);
         }
     }
+
+    public synchronized boolean hasQualificationNotificationSent(
+        LocalDate date
+) {
+    return qualificationNotificationsSent.contains(date);
+}
+
+public synchronized boolean markQualificationNotificationSent(
+        LocalDate date
+) {
+    if (date == null) {
+        return false;
+    }
+
+    return qualificationNotificationsSent.add(date);
+}
+
+public synchronized Set<LocalDate>
+getQualificationNotificationsSnapshot() {
+    return Set.copyOf(qualificationNotificationsSent);
+}
+
+public synchronized void loadQualificationNotification(
+        LocalDate date
+) {
+    if (date != null) {
+        qualificationNotificationsSent.add(date);
+    }
+}
 }
