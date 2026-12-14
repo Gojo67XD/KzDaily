@@ -1,0 +1,665 @@
+package com.kzdailyrewards.rewards;
+
+import com.kzdailyrewards.config.GuildMultiplierSettings;
+import com.kzdailyrewards.config.RewardConfig;
+import com.kzdailyrewards.integration.BMCGuildsHook;
+import com.kzdailyrewards.model.PlayerRecord;
+import com.kzdailyrewards.model.PluginState;
+import com.kzdailyrewards.model.QueuedReward;
+import com.kzdailyrewards.model.RewardDefinition;
+import com.kzdailyrewards.storage.DailyRewardsStore;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
+import org.bukkit.command.ConsoleCommandSender;
+import org.bukkit.entity.Player;
+import org.bukkit.plugin.java.JavaPlugin;
+
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
+import java.util.logging.Level;
+
+public final class RewardService {
+
+    private static final long COMMAND_DISPATCH_TIMEOUT_MILLIS = 15_000L;
+    private static final long GUILD_FETCH_TIMEOUT_MILLIS = 5_000L;
+
+    private final JavaPlugin plugin;
+    private final DailyRewardsStore store;
+    private final PluginState state;
+    private final BMCGuildsHook guildsHook;
+    private final Supplier<RewardConfig> rewardConfigSupplier;
+    private final BooleanSupplier runningCheck;
+    private final Set<String> deliveringClaims = ConcurrentHashMap.newKeySet();
+
+    public RewardService(
+            JavaPlugin plugin,
+            DailyRewardsStore store,
+            BMCGuildsHook guildsHook,
+            Supplier<RewardConfig> rewardConfigSupplier,
+            BooleanSupplier runningCheck
+    ) {
+        this.plugin = plugin;
+        this.store = store;
+        this.state = store.getState();
+        this.guildsHook = guildsHook;
+        this.rewardConfigSupplier = rewardConfigSupplier;
+        this.runningCheck = runningCheck;
+    }
+
+    public boolean attemptReward(
+            UUID uuid,
+            PlayerRecord record,
+            LocalDate date,
+            RewardDefinition reward,
+            int cycleDays,
+            boolean resetAfterCycle
+    ) {
+        RewardConfig rewardConfig = rewardConfigSupplier.get();
+        GuildMultiplierSettings multSettings = rewardConfig == null
+                ? GuildMultiplierSettings.disabled()
+                : rewardConfig.getGuildMultipliers();
+        GuildMultiplierSettings.MultiplierBreakdown breakdown = resolvePlayerBreakdown(uuid, multSettings, reward.applyGuildMultiplier());
+
+        String playerName;
+        int currentStreak;
+        List<String> commands;
+        String renderedMsg;
+        String renderedBroadcast;
+        int bonusRolls = 0;
+        String bonusNotice = "";
+        String claimId = uuid + ":" + date + ":day" + reward.milestone();
+
+        synchronized (record) {
+            if (record.getPendingRewardId() != null && record.isRewardAttempted()) {
+                plugin.getLogger().severe(
+                        "Reward claim " + record.getPendingRewardId()
+                                + " for " + record.getName()
+                                + " requires manual review. Not retrying."
+                );
+                return false;
+            }
+
+            playerName = record.getName();
+            currentStreak = record.getCurrentStreak();
+
+            GuildMultiplierSettings.MultiplierBreakdown effective =
+                    reward.applyGuildMultiplier() ? breakdown : GuildMultiplierSettings.MultiplierBreakdown.none();
+            GuildMultiplierSettings.TemplateVars vars = reward.varsFor(uuid, playerName, currentStreak, false);
+
+            List<String> baseCmds = reward.renderCommands(uuid, playerName, currentStreak, false, effective);
+            List<String> extraCmds = List.of();
+            if (reward.applyGuildMultiplier() && !reward.bonusCommands().isEmpty()) {
+                bonusRolls = multSettings.rollBonusCount(effective.totalMultiplier(), reward.bonusChanceMultiplier());
+                if (bonusRolls > 0) {
+                    extraCmds = renderRepeated(reward.bonusCommands(), vars, effective, bonusRolls);
+                }
+            }
+
+            commands = combineCommands(baseCmds, extraCmds);
+            if (commands.isEmpty()) {
+                record.markStreakMilestoneClaimed(reward.milestone());
+                if (resetAfterCycle && currentStreak >= cycleDays) {
+                    record.setCurrentStreak(0);
+                    record.clearClaimedStreakMilestones();
+                }
+                store.save();
+                return true;
+            }
+
+            String defaultMsg = plugin.getConfig().getString(
+                    "notifications.streak-reward.message",
+                    "&6&lStreak Reward! &7You've received &e1 Seasonal Key!"
+            );
+            renderedMsg = reward.renderMessage(uuid, playerName, currentStreak, false, defaultMsg, effective, bonusRolls);
+            renderedBroadcast = reward.renderBroadcast(uuid, playerName, currentStreak, false, effective, bonusRolls);
+            if (bonusRolls > 0) {
+                bonusNotice = multSettings.renderBonusNotification(effective, bonusRolls);
+            }
+
+            if (reward.requireOnline() && !isPlayerOnline(uuid)) {
+                String queuedMsg = combineMessages(renderedMsg, bonusNotice);
+                record.addQueuedReward(new QueuedReward(
+                        claimId,
+                        "streak",
+                        reward.milestone(),
+                        reward.name(),
+                        commands,
+                        queuedMsg,
+                        renderedBroadcast,
+                        reward.countAsSeasonalKey(),
+                        System.currentTimeMillis()
+                ));
+                record.markStreakMilestoneClaimed(reward.milestone());
+                if (resetAfterCycle && currentStreak >= cycleDays) {
+                    record.setCurrentStreak(0);
+                    record.clearClaimedStreakMilestones();
+                }
+                if (!store.save()) {
+                    plugin.getLogger().severe("Could not save queued streak reward for " + playerName + ".");
+                    return false;
+                }
+                plugin.getLogger().info(
+                        "Queued online-only Day " + reward.milestone()
+                                + " reward for " + playerName + " until next login."
+                );
+                return true;
+            }
+
+            if (record.getPendingRewardId() == null) {
+                record.setPendingRewardId(claimId);
+            }
+            record.setRewardAttempted(true);
+        }
+
+        if (!store.save()) {
+            synchronized (record) {
+                record.setRewardAttempted(false);
+            }
+            plugin.getLogger().severe(
+                    "Could not persist reward attempt for " + playerName + ". Command was not dispatched."
+            );
+            return false;
+        }
+
+        if (!dispatchCommandsSafely(record, playerName, commands)) {
+            return false;
+        }
+
+        notifyPlayer(uuid, "notifications.streak-reward.enabled", renderedMsg);
+        if (!bonusNotice.isBlank()) {
+            notifyPlayer(uuid, "notifications.guild-bonus.enabled", bonusNotice);
+        }
+        broadcastMessage(renderedBroadcast);
+
+        synchronized (record) {
+            if (reward.countAsSeasonalKey()) {
+                record.setStreakSeasonalKeys(record.getStreakSeasonalKeys() + 1);
+            }
+            record.markStreakMilestoneClaimed(reward.milestone());
+            if (resetAfterCycle && record.getCurrentStreak() >= cycleDays) {
+                record.setCurrentStreak(0);
+                record.clearClaimedStreakMilestones();
+            }
+        }
+
+        if (!store.save()) {
+            plugin.getLogger().severe(
+                    "Reward accepted for " + playerName
+                            + ", but updated streak could not be saved. Pending claim retained."
+            );
+            return true;
+        }
+
+        String completedId;
+        synchronized (record) {
+            completedId = record.getPendingRewardId();
+            record.setPendingRewardId(null);
+            record.setRewardAttempted(false);
+        }
+
+        if (!store.save()) {
+            synchronized (record) {
+                record.setPendingRewardId(completedId);
+                record.setRewardAttempted(true);
+            }
+            plugin.getLogger().severe(
+                    "Reward accepted for " + playerName
+                            + ", but clearing claim " + completedId + " failed."
+            );
+            return true;
+        }
+
+        plugin.getLogger().info(
+                "Day " + reward.milestone() + " reward (" + reward.name()
+                        + ") accepted for " + playerName + " on " + date
+                        + (bonusRolls > 0 ? " [+" + bonusRolls + " guild bonus roll(s)]" : "") + "."
+        );
+        return true;
+    }
+
+    public boolean grantManualReward(Player target, RewardDefinition reward) {
+        UUID uuid = target.getUniqueId();
+        String name = target.getName();
+        PlayerRecord record = store.getOrCreate(uuid, name);
+        int streak = Math.max(reward.milestone(), record.getCurrentStreak());
+
+        RewardConfig rewardConfig = rewardConfigSupplier.get();
+        GuildMultiplierSettings multSettings = rewardConfig == null
+                ? GuildMultiplierSettings.disabled()
+                : rewardConfig.getGuildMultipliers();
+        GuildMultiplierSettings.MultiplierBreakdown breakdown = resolvePlayerBreakdown(uuid, multSettings, reward.applyGuildMultiplier());
+        GuildMultiplierSettings.MultiplierBreakdown effective =
+                reward.applyGuildMultiplier() ? breakdown : GuildMultiplierSettings.MultiplierBreakdown.none();
+        GuildMultiplierSettings.TemplateVars vars = reward.varsFor(uuid, name, streak, false);
+
+        List<String> baseCmds = reward.renderCommands(uuid, name, streak, false, effective);
+        int bonusRolls = 0;
+        List<String> extraCmds = List.of();
+        if (reward.applyGuildMultiplier() && !reward.bonusCommands().isEmpty()) {
+            bonusRolls = multSettings.rollBonusCount(effective.totalMultiplier(), reward.bonusChanceMultiplier());
+            if (bonusRolls > 0) {
+                extraCmds = renderRepeated(reward.bonusCommands(), vars, effective, bonusRolls);
+            }
+        }
+        List<String> commands = combineCommands(baseCmds, extraCmds);
+        if (commands.isEmpty()) {
+            return false;
+        }
+
+        for (String cmd : commands) {
+            AtomicBoolean started = new AtomicBoolean(false);
+            if (!dispatchConsoleCommand(cmd, started)) {
+                return false;
+            }
+        }
+
+        String defaultMsg = plugin.getConfig().getString(
+                "notifications.streak-reward.message",
+                "&6&lStreak Reward! &7You've received &e1 Seasonal Key!"
+        );
+        notifyPlayer(uuid, "notifications.streak-reward.enabled",
+                reward.renderMessage(uuid, name, streak, false, defaultMsg, effective, bonusRolls));
+        if (bonusRolls > 0) {
+            notifyPlayer(uuid, "notifications.guild-bonus.enabled",
+                    multSettings.renderBonusNotification(effective, bonusRolls));
+        }
+        broadcastMessage(reward.renderBroadcast(uuid, name, streak, false, effective, bonusRolls));
+        if (reward.countAsSeasonalKey()) {
+            synchronized (record) {
+                record.setStreakSeasonalKeys(record.getStreakSeasonalKeys() + 1);
+            }
+            store.saveAsync();
+        }
+        return true;
+    }
+
+    /**
+     * Dispatches or queues a reward targeted at an individual member as part of a guild reward.
+     */
+    public boolean deliverOrQueueGuildMemberReward(
+            UUID targetUuid,
+            String targetName,
+            String claimId,
+            int milestone,
+            String rewardName,
+            List<String> commandTemplates,
+            List<String> bonusTemplates,
+            String messageTemplate,
+            String broadcastTemplate,
+            boolean requireOnline,
+            boolean countAsSeasonalKey,
+            boolean applyMultiplier,
+            double bonusChanceMultiplier,
+            GuildMultiplierSettings multSettings,
+            GuildMultiplierSettings.MultiplierBreakdown breakdown,
+            GuildMultiplierSettings.TemplateVars vars
+    ) {
+        GuildMultiplierSettings.MultiplierBreakdown effective =
+                applyMultiplier && breakdown != null
+                        ? breakdown
+                        : GuildMultiplierSettings.MultiplierBreakdown.none();
+
+        int bonusRolls = 0;
+        List<String> baseCmds = new ArrayList<>(commandTemplates.size());
+        for (String tpl : commandTemplates) {
+            if (tpl != null && !tpl.isBlank()) {
+                baseCmds.add(GuildMultiplierSettings.applyVars(tpl, vars, effective, 0));
+            }
+        }
+
+        List<String> extraCmds = List.of();
+        if (applyMultiplier && multSettings != null && bonusTemplates != null && !bonusTemplates.isEmpty()) {
+            bonusRolls = multSettings.rollBonusCount(effective.totalMultiplier(), bonusChanceMultiplier);
+            if (bonusRolls > 0) {
+                extraCmds = renderRepeated(bonusTemplates, vars, effective, bonusRolls);
+            }
+        }
+
+        List<String> commands = combineCommands(baseCmds, extraCmds);
+        if (commands.isEmpty()) {
+            return true;
+        }
+
+        String defaultMsg = plugin.getConfig().getString(
+                "notifications.guild-reward.message",
+                "&d&lGuild Reward! &7Your guild unlocked a reward!"
+        );
+        String chosenMsg = (messageTemplate == null || messageTemplate.isBlank()) ? defaultMsg : messageTemplate;
+        String renderedMsg = GuildMultiplierSettings.applyVars(chosenMsg, vars, effective, bonusRolls);
+        String renderedBroadcast = (broadcastTemplate == null || broadcastTemplate.isBlank())
+                ? ""
+                : GuildMultiplierSettings.applyVars(broadcastTemplate, vars, effective, bonusRolls);
+        String bonusNotice = (bonusRolls > 0 && multSettings != null)
+                ? multSettings.renderBonusNotification(effective, bonusRolls)
+                : "";
+
+        PlayerRecord record = store.getOrCreate(targetUuid, targetName);
+        if (requireOnline && !isPlayerOnline(targetUuid)) {
+            record.addQueuedReward(new QueuedReward(
+                    claimId,
+                    "guild",
+                    milestone,
+                    rewardName,
+                    commands,
+                    combineMessages(renderedMsg, bonusNotice),
+                    renderedBroadcast,
+                    countAsSeasonalKey,
+                    System.currentTimeMillis()
+            ));
+            return store.save();
+        }
+
+        for (String cmd : commands) {
+            AtomicBoolean started = new AtomicBoolean(false);
+            if (!dispatchConsoleCommand(cmd, started)) {
+                plugin.getLogger().severe(
+                        "Guild reward command returned false for " + targetName + ": " + cmd
+                );
+                return false;
+            }
+        }
+
+        notifyPlayer(targetUuid, "notifications.guild-reward.enabled", renderedMsg);
+        if (!bonusNotice.isBlank()) {
+            notifyPlayer(targetUuid, "notifications.guild-bonus.enabled", bonusNotice);
+        }
+        return true;
+    }
+
+    public GuildMultiplierSettings.MultiplierBreakdown resolvePlayerBreakdown(
+            UUID uuid,
+            GuildMultiplierSettings settings,
+            boolean applyMultiplier
+    ) {
+        if (!applyMultiplier || settings == null || !settings.isEnabled() || guildsHook == null || !guildsHook.isAvailable()) {
+            return GuildMultiplierSettings.MultiplierBreakdown.none();
+        }
+
+        Optional<BMCGuildsHook.PlayerGuildSnapshot> opt = Optional.empty();
+        if (plugin.getServer().isGlobalTickThread()) {
+            opt = guildsHook.getCachedPlayerGuild(uuid);
+        } else {
+            try {
+                opt = guildsHook.fetchPlayerGuild(uuid).get(GUILD_FETCH_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+            } catch (ExecutionException | TimeoutException exception) {
+                opt = guildsHook.getCachedPlayerGuild(uuid);
+            }
+        }
+        return settings.evaluate(opt.orElse(null));
+    }
+
+    private static List<String> renderRepeated(
+            List<String> templates,
+            GuildMultiplierSettings.TemplateVars vars,
+            GuildMultiplierSettings.MultiplierBreakdown effective,
+            int rolls
+    ) {
+        List<String> out = new ArrayList<>(templates.size() * rolls);
+        for (int i = 0; i < rolls; i++) {
+            for (String tpl : templates) {
+                if (tpl != null && !tpl.isBlank()) {
+                    out.add(GuildMultiplierSettings.applyVars(tpl, vars, effective, rolls));
+                }
+            }
+        }
+        return out;
+    }
+
+    private static List<String> combineCommands(List<String> baseCmds, List<String> extraCmds) {
+        if (extraCmds.isEmpty()) {
+            return baseCmds;
+        }
+        List<String> combined = new ArrayList<>(baseCmds.size() + extraCmds.size());
+        combined.addAll(baseCmds);
+        combined.addAll(extraCmds);
+        return combined;
+    }
+
+    private static String combineMessages(String primary, String secondary) {
+        if (secondary == null || secondary.isBlank()) {
+            return primary == null ? "" : primary;
+        }
+        if (primary == null || primary.isBlank()) {
+            return secondary;
+        }
+        return primary + "\n" + secondary;
+    }
+
+    public void deliverQueuedRewards(Player player) {
+        UUID uuid = player.getUniqueId();
+        PlayerRecord record = state.getPlayers().get(uuid);
+        if (record == null) {
+            return;
+        }
+
+        List<QueuedReward> pending = record.getQueuedRewards();
+        if (pending.isEmpty()) {
+            return;
+        }
+
+        String playerName = player.getName();
+        plugin.getServer().getAsyncScheduler().runNow(plugin, task -> {
+            if (!runningCheck.getAsBoolean()) {
+                return;
+            }
+
+            boolean changed = false;
+            for (QueuedReward queued : pending) {
+                if (!runningCheck.getAsBoolean() || !isPlayerOnline(uuid)) {
+                    break;
+                }
+                if (!deliveringClaims.add(queued.claimId())) {
+                    continue;
+                }
+
+                try {
+                    boolean ok = true;
+                    for (String cmd : queued.commands()) {
+                        String rendered = cmd.replace("{player}", playerName);
+                        AtomicBoolean started = new AtomicBoolean(false);
+                        try {
+                            if (!dispatchConsoleCommand(rendered, started)) {
+                                ok = false;
+                                plugin.getLogger().severe(
+                                        "Queued reward command returned false for " + playerName + ": " + rendered
+                                );
+                                break;
+                            }
+                        } catch (RuntimeException exception) {
+                            ok = false;
+                            plugin.getLogger().log(
+                                    Level.SEVERE,
+                                    "Failed dispatching queued reward " + queued.claimId() + " for " + playerName,
+                                    exception
+                            );
+                            break;
+                        }
+                    }
+
+                    if (ok) {
+                        synchronized (record) {
+                            record.removeQueuedReward(queued.claimId());
+                            if (queued.countAsSeasonalKey()) {
+                                if (queued.isReferral()) {
+                                    record.setReferralSeasonalKeys(record.getReferralSeasonalKeys() + 1);
+                                } else {
+                                    record.setStreakSeasonalKeys(record.getStreakSeasonalKeys() + 1);
+                                }
+                            }
+                        }
+                        changed = true;
+
+                        String notifyKey = queued.isReferral()
+                                ? "notifications.referral-reward.enabled"
+                                : (queued.isGuild()
+                                        ? "notifications.guild-reward.enabled"
+                                        : "notifications.streak-reward.enabled");
+                        if (queued.message() != null && !queued.message().isBlank()) {
+                            for (String line : queued.message().split("\n")) {
+                                notifyPlayer(uuid, notifyKey, line);
+                            }
+                        }
+                        broadcastMessage(queued.broadcast());
+                    }
+                } finally {
+                    deliveringClaims.remove(queued.claimId());
+                }
+            }
+
+            if (changed) {
+                store.save();
+            }
+        });
+    }
+
+    public boolean dispatchCommandsSafely(PlayerRecord record, String playerName, List<String> commands) {
+        for (String command : commands) {
+            AtomicBoolean dispatchStarted = new AtomicBoolean(false);
+            boolean dispatched;
+            try {
+                dispatched = dispatchConsoleCommand(command, dispatchStarted);
+            } catch (RuntimeException exception) {
+                if (!dispatchStarted.get()) {
+                    synchronized (record) {
+                        record.setRewardAttempted(false);
+                    }
+                    store.save();
+                    plugin.getLogger().warning(
+                            "Cancelled reward dispatch for " + playerName
+                                    + " before execution: " + exception.getMessage()
+                    );
+                    return false;
+                }
+
+                plugin.getLogger().severe(
+                        "Exception while dispatching reward for " + playerName
+                                + ". Claim " + record.getPendingRewardId() + " requires manual review."
+                );
+                return false;
+            }
+
+            if (!dispatched) {
+                plugin.getLogger().severe(
+                        "Reward command returned false for " + playerName
+                                + ". Claim " + record.getPendingRewardId() + " requires manual review."
+                );
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public boolean dispatchConsoleCommand(String command, AtomicBoolean dispatchStarted) {
+        if (plugin.getServer().isGlobalTickThread()) {
+            dispatchStarted.set(true);
+            ConsoleCommandSender console = plugin.getServer().getConsoleSender();
+            return plugin.getServer().dispatchCommand(console, command);
+        }
+
+        CompletableFuture<Boolean> future = new CompletableFuture<>();
+        plugin.getServer().getGlobalRegionScheduler().execute(plugin, () -> {
+            if (!dispatchStarted.compareAndSet(false, true)) {
+                return;
+            }
+            try {
+                ConsoleCommandSender console = plugin.getServer().getConsoleSender();
+                future.complete(plugin.getServer().dispatchCommand(console, command));
+            } catch (RuntimeException exception) {
+                future.completeExceptionally(exception);
+            }
+        });
+
+        long deadlineNanos = System.nanoTime()
+                + TimeUnit.MILLISECONDS.toNanos(COMMAND_DISPATCH_TIMEOUT_MILLIS);
+
+        while (runningCheck.getAsBoolean()) {
+            long remainingMillis = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+            if (remainingMillis <= 0L) {
+                dispatchStarted.compareAndSet(false, true);
+                throw new IllegalStateException(
+                        "Timed out waiting for the global region scheduler to dispatch command."
+                );
+            }
+
+            try {
+                return future.get(Math.min(100L, remainingMillis), TimeUnit.MILLISECONDS);
+            } catch (TimeoutException ignored) {
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                dispatchStarted.compareAndSet(false, true);
+                throw new IllegalStateException("Interrupted while waiting for command dispatch.", exception);
+            } catch (ExecutionException exception) {
+                Throwable cause = exception.getCause();
+                if (cause instanceof RuntimeException runtimeException) {
+                    throw runtimeException;
+                }
+                throw new IllegalStateException("Command dispatch failed.", cause);
+            }
+        }
+
+        if (dispatchStarted.compareAndSet(false, true)) {
+            throw new IllegalStateException("Server shutdown stopped command dispatch before execution.");
+        }
+
+        throw new IllegalStateException("Server shutdown stopped command dispatch before completion.");
+    }
+
+    public void notifyPlayer(UUID uuid, String configEnabledPath, String message) {
+        if (!plugin.getConfig().getBoolean(configEnabledPath, true)) {
+            return;
+        }
+        if (message == null || message.isBlank()) {
+            return;
+        }
+
+        Player player = plugin.getServer().getPlayer(uuid);
+        if (player == null || !player.isOnline()) {
+            return;
+        }
+
+        Component formatted = LegacyComponentSerializer.legacyAmpersand().deserialize(message);
+        player.getScheduler().run(
+                plugin,
+                task -> {
+                    if (player.isOnline()) {
+                        player.sendMessage(formatted);
+                    }
+                },
+                () -> {}
+        );
+    }
+
+    public void broadcastMessage(String broadcast) {
+        if (broadcast == null || broadcast.isBlank()) {
+            return;
+        }
+        Component formatted = LegacyComponentSerializer.legacyAmpersand().deserialize(broadcast);
+        if (plugin.getServer().isGlobalTickThread()) {
+            plugin.getServer().broadcast(formatted);
+        } else {
+            plugin.getServer().getGlobalRegionScheduler().execute(
+                    plugin,
+                    () -> plugin.getServer().broadcast(formatted)
+            );
+        }
+    }
+
+    private boolean isPlayerOnline(UUID uuid) {
+        Player player = plugin.getServer().getPlayer(uuid);
+        return player != null && player.isOnline();
+    }
+}
