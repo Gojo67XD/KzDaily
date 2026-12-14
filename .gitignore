@@ -1,4 +1,4 @@
-﻿.gradle/
+.gradle/
 build/
 bin/
 out/
@@ -10,6 +10,10 @@ logs/
 run/
 plugins/
 data.yml
+streak-data.yml
+*.db
+*.db-wal
+*.db-shm
 .DS_Store
 Thumbs.db
 desktop.ini

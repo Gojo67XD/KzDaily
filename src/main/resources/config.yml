@@ -1,23 +1,67 @@
-# KzDaily configuration
+# KzDailyRewards configuration
+# Multi-day streak rewards and referral milestones are configured in rewards.yml.
 
-# "system" uses the JVM's configured timezone.
-# You can also specify an explicit zone, such as "Asia/Karachi".
+# "system" uses the JVM's configured timezone, or an explicit zone such as "Asia/Karachi".
 timezone: system
 
-# Minimum active (non-AFK) playtime minutes required per day.
+# Minimum active (non-AFK) playtime required per calendar day.
+# If required-daily-seconds > 0, it overrides required-daily-minutes (allows under 1 minute).
 required-daily-minutes: 10
+required-daily-seconds: 0
+
+# Idle seconds before active playtime pauses (0 disables AFK timeout completely).
+afk-timeout-seconds: 300
+
+tracking:
+  # Entity scheduler check interval in seconds (minimum 1).
+  tick-interval-seconds: 1
+  # Worlds where active playtime will NOT count (case-sensitive).
+  excluded-worlds: []
+  # GameModes where active playtime will NOT count (SURVIVAL, CREATIVE, ADVENTURE, SPECTATOR).
+  excluded-gamemodes: []
+
+processing:
+  # Completed-date streak/guild rollover check interval in seconds (minimum 5).
+  check-interval-seconds: 60
+  # Background async auto-save interval in seconds (minimum 10).
+  auto-save-interval-seconds: 60
+
+login-streak:
+  # Legacy fallback if rewards.yml has no streak-rewards configured:
+  reward-streak-days: 30
+
+referrals:
+  # Legacy fallback if rewards.yml has no referral-rewards configured:
+  required-qualified-referrals: 10
+  reward-command: "pcrates giveKey seasonal {player} 1"
+
+rewards:
+  # Legacy fallback command if rewards.yml has no streak-rewards configured:
+  seasonal-key:
+    command: "pcrates giveKey seasonal {player} 1"
 
 notifications:
   daily-qualification:
     enabled: true
     message: "&a&lDaily Qualification! &7You've completed today's playtime requirement."
+  streak-reward:
+    enabled: true
+    message: "&6&lStreak Reward! &7You've received &e1 Seasonal Key &7for completing your streak!"
+  referral-reward:
+    enabled: true
+    message: "&a&lReferral Reward! &7You've received a Seasonal Key for reaching the referral milestone!"
+  guild-reward:
+    enabled: true
+    message: "&d&lGuild Reward! &7Your guild unlocked a reward!"
+  guild-bonus:
+    enabled: true
 
 # Supported database types: sqlite, mysql, mariadb, postgresql, clickhouse, mongodb, yaml
 database:
   active-db: sqlite
-  table-prefix: "kzdaily_"
+  table-prefix: "kzdailyrewards_"
   sqlite:
-    file: "kzdaily.db"
+    file: "kzdailyrewards.db"
   sql:
     host: "127.0.0.1"
     port: 3306
@@ -45,4 +89,4 @@ database:
     username: ""
     password: ""
     auth-source: "admin"
-    collection-prefix: "kzdaily_"
+    collection-prefix: "kzdailyrewards_"
