@@ -41,6 +41,8 @@ public final class GuildRewardConfig {
             List<String> globalCommands,
             List<String> commands,
             List<String> bonusCommands,
+            List<String> items,
+            double money,
             boolean applyGuildMultiplier,
             double bonusChanceMultiplier,
             boolean requireOnline,
@@ -54,6 +56,8 @@ public final class GuildRewardConfig {
             globalCommands = globalCommands == null ? List.of() : List.copyOf(globalCommands);
             commands = commands == null ? List.of() : List.copyOf(commands);
             bonusCommands = bonusCommands == null ? List.of() : List.copyOf(bonusCommands);
+            items = items == null ? List.of() : List.copyOf(items);
+            money = Math.max(0.0, money);
             bonusChanceMultiplier = Math.max(0.0, bonusChanceMultiplier);
             message = message == null ? "" : message;
             broadcast = broadcast == null ? "" : broadcast;
@@ -65,6 +69,7 @@ public final class GuildRewardConfig {
     private final boolean requireTaxNotDue;
     private final int minMembershipHours;
     private final int minGuildSize;
+    private final boolean knownPlayersOnly;
     private final RecipientMode recipientMode;
     private final boolean useRewardsYmlMultipliers;
     private final GuildMultiplierSettings overrideMultipliers;
@@ -80,6 +85,7 @@ public final class GuildRewardConfig {
 
     private final boolean sizeMilestonesEnabled;
     private final int sizeCheckIntervalSeconds;
+    private final boolean onlyHighestTierPerCheck;
     private final NavigableMap<Integer, GuildRewardEntry> sizeMilestones;
 
     private GuildRewardConfig(
@@ -88,6 +94,7 @@ public final class GuildRewardConfig {
             boolean requireTaxNotDue,
             int minMembershipHours,
             int minGuildSize,
+            boolean knownPlayersOnly,
             RecipientMode recipientMode,
             boolean useRewardsYmlMultipliers,
             GuildMultiplierSettings overrideMultipliers,
@@ -100,6 +107,7 @@ public final class GuildRewardConfig {
             NavigableMap<Integer, GuildRewardEntry> guildStreakRewards,
             boolean sizeMilestonesEnabled,
             int sizeCheckIntervalSeconds,
+            boolean onlyHighestTierPerCheck,
             NavigableMap<Integer, GuildRewardEntry> sizeMilestones
     ) {
         this.enabled = enabled;
@@ -107,6 +115,7 @@ public final class GuildRewardConfig {
         this.requireTaxNotDue = requireTaxNotDue;
         this.minMembershipHours = minMembershipHours;
         this.minGuildSize = minGuildSize;
+        this.knownPlayersOnly = knownPlayersOnly;
         this.recipientMode = recipientMode;
         this.useRewardsYmlMultipliers = useRewardsYmlMultipliers;
         this.overrideMultipliers = overrideMultipliers;
@@ -119,6 +128,7 @@ public final class GuildRewardConfig {
         this.guildStreakRewards = Collections.unmodifiableNavigableMap(guildStreakRewards);
         this.sizeMilestonesEnabled = sizeMilestonesEnabled;
         this.sizeCheckIntervalSeconds = sizeCheckIntervalSeconds;
+        this.onlyHighestTierPerCheck = onlyHighestTierPerCheck;
         this.sizeMilestones = Collections.unmodifiableNavigableMap(sizeMilestones);
     }
 
@@ -134,6 +144,7 @@ public final class GuildRewardConfig {
         boolean requireTaxNotDue = yaml.getBoolean("settings.require-tax-not-due", false);
         int minHours = Math.max(0, yaml.getInt("settings.min-membership-hours", 12));
         int minSize = Math.max(1, yaml.getInt("settings.min-guild-size", 2));
+        boolean knownPlayersOnly = yaml.getBoolean("settings.known-players-only", true);
         RecipientMode recipientMode = RecipientMode.parse(yaml.getString("settings.recipient-mode", "ALL_ELIGIBLE"));
         boolean useRewardsYmlMult = yaml.getBoolean("settings.use-rewards-yml-multipliers", true);
         GuildMultiplierSettings overrideMult = GuildMultiplierSettings.load(
@@ -159,6 +170,7 @@ public final class GuildRewardConfig {
 
         boolean sizeEnabled = yaml.getBoolean("size-milestones.enabled", true);
         int checkInterval = Math.max(30, yaml.getInt("size-milestones.check-interval-seconds", 300));
+        boolean onlyHighestTier = yaml.getBoolean("size-milestones.only-highest-tier-per-check", true);
         NavigableMap<Integer, GuildRewardEntry> sizeMap = parseSection(
                 plugin,
                 yaml.getConfigurationSection("size-milestones.tiers"),
@@ -171,6 +183,7 @@ public final class GuildRewardConfig {
                 requireTaxNotDue,
                 minHours,
                 minSize,
+                knownPlayersOnly,
                 recipientMode,
                 useRewardsYmlMult,
                 overrideMult,
@@ -183,6 +196,7 @@ public final class GuildRewardConfig {
                 streakMap,
                 sizeEnabled,
                 checkInterval,
+                onlyHighestTier,
                 sizeMap
         );
     }
@@ -217,7 +231,7 @@ public final class GuildRewardConfig {
 
     private static GuildRewardEntry parseEntry(int milestone, ConfigurationSection entry, String defaultName) {
         if (entry == null) {
-            return new GuildRewardEntry(milestone, defaultName, List.of(), List.of(), List.of(), true, 1.0, false, false, "", "");
+            return new GuildRewardEntry(milestone, defaultName, List.of(), List.of(), List.of(), List.of(), 0.0, true, 1.0, true, false, "", "");
         }
         String name = entry.getString("name", defaultName);
         List<String> globalCmds = nonBlankLines(entry.getStringList("global-commands"));
@@ -232,9 +246,11 @@ public final class GuildRewardConfig {
             }
         }
         List<String> bonusCmds = nonBlankLines(entry.getStringList("bonus-commands"));
+        List<String> items = nonBlankLines(entry.getStringList("items"));
+        double money = Math.max(0.0, entry.getDouble("money", 0.0));
         boolean applyMult = entry.getBoolean("apply-guild-multiplier", true);
         double bonusChanceMult = Math.max(0.0, entry.getDouble("bonus-chance-multiplier", 1.0));
-        boolean requireOnline = entry.getBoolean("require-online", false);
+        boolean requireOnline = entry.getBoolean("require-online", true);
         boolean countAsKey = entry.getBoolean("count-as-seasonal-key", false);
         String msg = entry.getString("message", "");
         String broadcast = entry.getString("broadcast", "");
@@ -244,6 +260,8 @@ public final class GuildRewardConfig {
                 globalCmds,
                 commands,
                 bonusCmds,
+                items,
+                money,
                 applyMult,
                 bonusChanceMult,
                 requireOnline,
@@ -303,8 +321,16 @@ public final class GuildRewardConfig {
         return minGuildSize;
     }
 
+    public boolean isKnownPlayersOnly() {
+        return knownPlayersOnly;
+    }
+
     public RecipientMode getRecipientMode() {
         return recipientMode;
+    }
+
+    public boolean isOnlyHighestTierPerCheck() {
+        return onlyHighestTierPerCheck;
     }
 
     public boolean isDailyGoalEnabled() {

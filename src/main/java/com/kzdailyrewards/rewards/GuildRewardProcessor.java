@@ -101,6 +101,9 @@ public final class GuildRewardProcessor {
             List<GuildMember> eligibleMembers = new ArrayList<>();
             List<GuildMember> qualifiedMembers = new ArrayList<>();
             for (GuildMember member : guild.members()) {
+                if (guildConfig.isKnownPlayersOnly() && !isKnownServerPlayer(member.uuid())) {
+                    continue;
+                }
                 if (!BMCGuildsHook.meetsMembershipAge(member.joinedAt(), guildConfig.getMinMembershipHours(), dateEnd)) {
                     continue;
                 }
@@ -254,14 +257,22 @@ public final class GuildRewardProcessor {
 
             List<GuildMember> eligibleMembers = new ArrayList<>();
             for (GuildMember m : guild.members()) {
+                if (guildConfig.isKnownPlayersOnly() && !isKnownServerPlayer(m.uuid())) {
+                    continue;
+                }
                 if (BMCGuildsHook.meetsMembershipAge(m.joinedAt(), guildConfig.getMinMembershipHours(), now)) {
                     eligibleMembers.add(m);
                 }
             }
 
+            List<GuildRewardConfig.GuildRewardEntry> tiersToDispatch =
+                    (guildConfig.isOnlyHighestTierPerCheck() && newlyUnlocked.size() > 1)
+                            ? List.of(newlyUnlocked.get(newlyUnlocked.size() - 1))
+                            : newlyUnlocked;
+
             int streak = record.getCurrentStreak();
             int goal = guildConfig.computeEffectiveDailyGoal(guild.memberCount());
-            for (GuildRewardConfig.GuildRewardEntry tier : newlyUnlocked) {
+            for (GuildRewardConfig.GuildRewardEntry tier : tiersToDispatch) {
                 unlockedCount++;
                 dispatchGuildReward(
                         guild,
@@ -395,8 +406,10 @@ public final class GuildRewardProcessor {
                     entry.name(),
                     entry.commands(),
                     entry.bonusCommands(),
+                    entry.items(),
+                    entry.money(),
                     entry.message(),
-                    entry.broadcast(),
+                    "",
                     entry.requireOnline(),
                     entry.countAsSeasonalKey(),
                     entry.applyGuildMultiplier(),
@@ -412,12 +425,26 @@ public final class GuildRewardProcessor {
             }
         }
 
-        if (!broadcasted && !entry.broadcast().isBlank() && recipients.isEmpty()) {
+        if (!broadcasted && !entry.broadcast().isBlank()) {
             rewardService.broadcastMessage(GuildMultiplierSettings.applyVars(entry.broadcast(), globalVars, guildBaseline, 0));
         }
 
         record.incrementRewardsGranted();
         store.saveAsync();
+    }
+
+    private boolean isKnownServerPlayer(UUID uuid) {
+        if (uuid == null) {
+            return false;
+        }
+        Player online = plugin.getServer().getPlayer(uuid);
+        if (online != null) {
+            return true;
+        }
+        if (store.get(uuid) != null) {
+            return true;
+        }
+        return plugin.getServer().getOfflinePlayer(uuid).hasPlayedBefore();
     }
 
     private String resolvePlayerName(UUID uuid) {

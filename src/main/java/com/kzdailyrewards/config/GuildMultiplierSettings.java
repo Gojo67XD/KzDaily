@@ -22,6 +22,9 @@ import java.util.regex.Pattern;
  */
 public final class GuildMultiplierSettings {
 
+    public static final String ITEM_ACTION_PREFIX = "@item:";
+    public static final String MONEY_ACTION_PREFIX = "@money:";
+
     private static final Pattern SCALED_PATTERN = Pattern.compile("\\{scaled(_floor|_ceil)?:([0-9]+(?:\\.[0-9]+)?)}");
 
     private final boolean enabled;
@@ -284,7 +287,41 @@ public final class GuildMultiplierSettings {
                 .replace("{guild_online}", Integer.toString(safe.guildOnline()))
                 .replace("{guild_role}", safe.roleName())
                 .replace("{guild_status}", safe.statusName())
-                .replace("{bonus_rolls}", Integer.toString(Math.max(0, bonusRolls)));
+                .replace("{bonus_rolls}", Integer.toString(Math.max(0, bonusRolls)))
+                .replace("{total_rolls}", Integer.toString(1 + Math.max(0, bonusRolls)));
+    }
+
+    public static List<String> buildNativeActions(List<String> itemSpecs, double money, double multiplier) {
+        List<String> actions = new ArrayList<>();
+        double mult = Math.max(1.0, multiplier);
+        if (money > 0.0) {
+            double scaled = Math.round(money * mult * 100.0) / 100.0;
+            if (scaled > 0.0) {
+                actions.add(MONEY_ACTION_PREFIX + String.format(Locale.ROOT, "%.2f", scaled));
+            }
+        }
+        if (itemSpecs != null) {
+            for (String spec : itemSpecs) {
+                if (spec == null || spec.isBlank()) {
+                    continue;
+                }
+                String resolved = applyScaledTokens(spec.trim(), mult);
+                String[] parts = resolved.split("[:\\s]+", 2);
+                if (parts.length == 0 || parts[0].isBlank()) {
+                    continue;
+                }
+                int amount = 1;
+                if (parts.length == 2) {
+                    try {
+                        amount = Math.max(1, Integer.parseInt(parts[1].trim()));
+                    } catch (NumberFormatException ignored) {
+                        amount = 1;
+                    }
+                }
+                actions.add(ITEM_ACTION_PREFIX + parts[0].trim().toUpperCase(Locale.ROOT) + ":" + amount);
+            }
+        }
+        return actions;
     }
 
     public static String applyScaledTokens(String input, double multiplier) {

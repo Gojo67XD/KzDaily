@@ -25,6 +25,8 @@ processing:
   check-interval-seconds: 60
   # Background async auto-save interval in seconds (minimum 10).
   auto-save-interval-seconds: 60
+  # Use a silent feedback sink when dispatching commands instead of Bukkit console feedback (enable if plugins spam console).
+  silent-command-dispatch: false
 
 login-streak:
   # Legacy fallback if rewards.yml has no streak-rewards configured:

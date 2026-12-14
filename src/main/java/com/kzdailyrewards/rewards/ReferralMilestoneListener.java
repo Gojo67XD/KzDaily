@@ -174,7 +174,7 @@ public final class ReferralMilestoneListener implements Listener {
                 for (String cmd : commands) {
                     AtomicBoolean started = new AtomicBoolean(false);
                     try {
-                        if (!rewardService.dispatchConsoleCommand(cmd, started)) {
+                        if (!rewardService.dispatchAction(inviterUuid, cmd, started)) {
                             allOk = false;
                             break;
                         }

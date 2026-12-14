@@ -190,6 +190,14 @@ public final class RewardConfig {
                 }
             }
 
+            List<String> items = new ArrayList<>();
+            for (String item : entry.getStringList("items")) {
+                if (item != null && !item.isBlank()) {
+                    items.add(item);
+                }
+            }
+            double money = Math.max(0.0, entry.getDouble("money", 0.0));
+
             String message = entry.getString("message", "");
             String broadcast = entry.getString("broadcast", "");
             boolean requireOnline = entry.getBoolean("require-online", false);
@@ -202,6 +210,8 @@ public final class RewardConfig {
                     name,
                     commands,
                     bonusCommands,
+                    items,
+                    money,
                     message,
                     broadcast,
                     requireOnline,

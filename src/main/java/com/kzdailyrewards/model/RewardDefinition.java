@@ -11,6 +11,8 @@ public record RewardDefinition(
         String name,
         List<String> commands,
         List<String> bonusCommands,
+        List<String> items,
+        double money,
         String message,
         String broadcast,
         boolean requireOnline,
@@ -28,13 +30,15 @@ public record RewardDefinition(
             boolean requireOnline,
             boolean countAsSeasonalKey
     ) {
-        this(milestone, name, commands, List.of(), message, broadcast, requireOnline, countAsSeasonalKey, true, 1.0);
+        this(milestone, name, commands, List.of(), List.of(), 0.0, message, broadcast, requireOnline, countAsSeasonalKey, true, 1.0);
     }
 
     public RewardDefinition {
         name = (name == null || name.isBlank()) ? "Milestone " + milestone : name;
         commands = commands == null ? List.of() : List.copyOf(commands);
         bonusCommands = bonusCommands == null ? List.of() : List.copyOf(bonusCommands);
+        items = items == null ? List.of() : List.copyOf(items);
+        money = Math.max(0.0, money);
         message = message == null ? "" : message;
         broadcast = broadcast == null ? "" : broadcast;
         bonusChanceMultiplier = Math.max(0.0, bonusChanceMultiplier);
@@ -72,13 +76,25 @@ public record RewardDefinition(
             boolean isReferral,
             GuildMultiplierSettings.MultiplierBreakdown breakdown
     ) {
+        return renderCommands(uuid, playerName, streakOrReferrals, isReferral, breakdown, 0);
+    }
+
+    public List<String> renderCommands(
+            UUID uuid,
+            String playerName,
+            int streakOrReferrals,
+            boolean isReferral,
+            GuildMultiplierSettings.MultiplierBreakdown breakdown,
+            int bonusRolls
+    ) {
         GuildMultiplierSettings.MultiplierBreakdown effective =
                 applyGuildMultiplier ? breakdown : GuildMultiplierSettings.MultiplierBreakdown.none();
         GuildMultiplierSettings.TemplateVars vars = varsFor(uuid, playerName, streakOrReferrals, isReferral);
-        List<String> rendered = new ArrayList<>(commands.size());
+        List<String> rendered = new ArrayList<>(items.size() + commands.size() + 1);
+        rendered.addAll(GuildMultiplierSettings.buildNativeActions(items, money, effective.totalMultiplier()));
         for (String cmd : commands) {
             if (cmd != null && !cmd.isBlank()) {
-                rendered.add(GuildMultiplierSettings.applyVars(cmd, vars, effective, 0));
+                rendered.add(GuildMultiplierSettings.applyVars(cmd, vars, effective, bonusRolls));
             }
         }
         return rendered;

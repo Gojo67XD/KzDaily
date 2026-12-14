@@ -4,6 +4,7 @@ import com.kzdailyrewards.config.GuildRewardConfig;
 import com.kzdailyrewards.config.RewardConfig;
 import com.kzdailyrewards.daily.PlayerSessionTracker;
 import com.kzdailyrewards.integration.BMCGuildsHook;
+import com.kzdailyrewards.integration.EconomyHook;
 import com.kzdailyrewards.model.GuildRecord;
 import com.kzdailyrewards.model.PlayerRecord;
 import com.kzdailyrewards.model.PluginState;
@@ -30,6 +31,7 @@ public final class RewardsManager {
     private final PlayerSessionTracker tracker;
     private final PluginState state;
     private final BMCGuildsHook guildsHook;
+    private final EconomyHook economyHook;
     private final RewardService rewardService;
     private final StreakProcessor streakProcessor;
     private final GuildRewardProcessor guildProcessor;
@@ -41,18 +43,26 @@ public final class RewardsManager {
     private volatile ScheduledTask guildSizeTask;
     private volatile boolean enabled;
 
-    public RewardsManager(JavaPlugin plugin, DailyRewardsStore store, PlayerSessionTracker tracker, BMCGuildsHook guildsHook) {
+    public RewardsManager(
+            JavaPlugin plugin,
+            DailyRewardsStore store,
+            PlayerSessionTracker tracker,
+            BMCGuildsHook guildsHook,
+            EconomyHook economyHook
+    ) {
         this.plugin = plugin;
         this.store = store;
         this.tracker = tracker;
         this.state = store.getState();
         this.guildsHook = guildsHook;
+        this.economyHook = economyHook;
         this.rewardConfig = RewardConfig.load(plugin);
         this.guildRewardConfig = GuildRewardConfig.load(plugin);
         this.rewardService = new RewardService(
                 plugin,
                 store,
                 guildsHook,
+                economyHook,
                 this::getRewardConfig,
                 this::isRunning
         );

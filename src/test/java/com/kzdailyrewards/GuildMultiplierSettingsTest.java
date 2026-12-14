@@ -91,4 +91,22 @@ final class GuildMultiplierSettingsTest {
         double mean = hits / (double) trials;
         assertTrue(mean > 1.35 && mean < 1.65, "Expected mean ~1.50, got " + mean);
     }
+
+    @Test
+    void buildsNativeItemAndMoneyActionsAndTotalRollsToken() {
+        var actions = GuildMultiplierSettings.buildNativeActions(
+                List.of("diamond:{scaled:2}", "EMERALD_BLOCK:1"),
+                500.0,
+                1.50
+        );
+        assertEquals(List.of("@money:750.00", "@item:DIAMOND:3", "@item:EMERALD_BLOCK:1"), actions);
+
+        String cmd = GuildMultiplierSettings.applyVars(
+                "pcrates giveKey seasonal {player} {total_rolls}",
+                t -> t.replace("{player}", "Kibbles"),
+                GuildMultiplierSettings.MultiplierBreakdown.none(),
+                2
+        );
+        assertEquals("pcrates giveKey seasonal Kibbles 3", cmd);
+    }
 }

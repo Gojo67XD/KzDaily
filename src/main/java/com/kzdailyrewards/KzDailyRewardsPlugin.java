@@ -5,6 +5,7 @@ import com.kzdailyrewards.commands.DailyCommand;
 import com.kzdailyrewards.daily.PlayerActivityListener;
 import com.kzdailyrewards.daily.PlayerSessionTracker;
 import com.kzdailyrewards.integration.BMCGuildsHook;
+import com.kzdailyrewards.integration.EconomyHook;
 import com.kzdailyrewards.integration.KzDailyRewardsExpansion;
 import com.kzdailyrewards.integration.LuckPermsHook;
 import com.kzdailyrewards.rewards.ReferralMilestoneListener;
@@ -23,6 +24,7 @@ public final class KzDailyRewardsPlugin extends JavaPlugin {
     private DailyRewardsStore store;
     private PlayerSessionTracker tracker;
     private BMCGuildsHook guildsHook;
+    private EconomyHook economyHook;
     private RewardsManager rewardsManager;
     private LuckPermsHook luckPermsHook;
     private ScheduledTask saveTask;
@@ -40,7 +42,9 @@ public final class KzDailyRewardsPlugin extends JavaPlugin {
 
         tracker = new PlayerSessionTracker(this, store);
         guildsHook = new BMCGuildsHook(this);
-        rewardsManager = new RewardsManager(this, store, tracker, guildsHook);
+        economyHook = new EconomyHook(getLogger());
+        economyHook.hook(getServer());
+        rewardsManager = new RewardsManager(this, store, tracker, guildsHook, economyHook);
         if (!rewardsManager.start()) {
             getServer().getPluginManager().disablePlugin(this);
             return;

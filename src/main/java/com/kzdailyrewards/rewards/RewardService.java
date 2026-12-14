@@ -3,6 +3,7 @@ package com.kzdailyrewards.rewards;
 import com.kzdailyrewards.config.GuildMultiplierSettings;
 import com.kzdailyrewards.config.RewardConfig;
 import com.kzdailyrewards.integration.BMCGuildsHook;
+import com.kzdailyrewards.integration.EconomyHook;
 import com.kzdailyrewards.model.PlayerRecord;
 import com.kzdailyrewards.model.PluginState;
 import com.kzdailyrewards.model.QueuedReward;
@@ -10,13 +11,16 @@ import com.kzdailyrewards.model.RewardDefinition;
 import com.kzdailyrewards.storage.DailyRewardsStore;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
-import org.bukkit.command.ConsoleCommandSender;
+import org.bukkit.Material;
+import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
+import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -39,6 +43,7 @@ public final class RewardService {
     private final DailyRewardsStore store;
     private final PluginState state;
     private final BMCGuildsHook guildsHook;
+    private final EconomyHook economyHook;
     private final Supplier<RewardConfig> rewardConfigSupplier;
     private final BooleanSupplier runningCheck;
     private final Set<String> deliveringClaims = ConcurrentHashMap.newKeySet();
@@ -47,6 +52,7 @@ public final class RewardService {
             JavaPlugin plugin,
             DailyRewardsStore store,
             BMCGuildsHook guildsHook,
+            EconomyHook economyHook,
             Supplier<RewardConfig> rewardConfigSupplier,
             BooleanSupplier runningCheck
     ) {
@@ -54,6 +60,7 @@ public final class RewardService {
         this.store = store;
         this.state = store.getState();
         this.guildsHook = guildsHook;
+        this.economyHook = economyHook;
         this.rewardConfigSupplier = rewardConfigSupplier;
         this.runningCheck = runningCheck;
     }
@@ -70,7 +77,8 @@ public final class RewardService {
         GuildMultiplierSettings multSettings = rewardConfig == null
                 ? GuildMultiplierSettings.disabled()
                 : rewardConfig.getGuildMultipliers();
-        GuildMultiplierSettings.MultiplierBreakdown breakdown = resolvePlayerBreakdown(uuid, multSettings, reward.applyGuildMultiplier());
+        GuildMultiplierSettings.MultiplierBreakdown breakdown =
+                resolvePlayerBreakdown(uuid, multSettings, reward.applyGuildMultiplier());
 
         String playerName;
         int currentStreak;
@@ -98,14 +106,14 @@ public final class RewardService {
                     reward.applyGuildMultiplier() ? breakdown : GuildMultiplierSettings.MultiplierBreakdown.none();
             GuildMultiplierSettings.TemplateVars vars = reward.varsFor(uuid, playerName, currentStreak, false);
 
-            List<String> baseCmds = reward.renderCommands(uuid, playerName, currentStreak, false, effective);
-            List<String> extraCmds = List.of();
-            if (reward.applyGuildMultiplier() && !reward.bonusCommands().isEmpty()) {
+            if (reward.applyGuildMultiplier()) {
                 bonusRolls = multSettings.rollBonusCount(effective.totalMultiplier(), reward.bonusChanceMultiplier());
-                if (bonusRolls > 0) {
-                    extraCmds = renderRepeated(reward.bonusCommands(), vars, effective, bonusRolls);
-                }
             }
+
+            List<String> baseCmds = reward.renderCommands(uuid, playerName, currentStreak, false, effective, bonusRolls);
+            List<String> extraCmds = (bonusRolls > 0 && !reward.bonusCommands().isEmpty())
+                    ? renderRepeated(reward.bonusCommands(), vars, effective, bonusRolls)
+                    : List.of();
 
             commands = combineCommands(baseCmds, extraCmds);
             if (commands.isEmpty()) {
@@ -130,7 +138,8 @@ public final class RewardService {
                 bonusNotice = multSettings.renderBonusNotification(effective, bonusRolls);
             }
 
-            if (reward.requireOnline() && !isPlayerOnline(uuid)) {
+            boolean needsOnline = reward.requireOnline() || containsItemAction(commands);
+            if (needsOnline && !isPlayerOnline(uuid)) {
                 String queuedMsg = combineMessages(renderedMsg, bonusNotice);
                 record.addQueuedReward(new QueuedReward(
                         claimId,
@@ -155,8 +164,7 @@ public final class RewardService {
                     return false;
                 }
                 plugin.getLogger().info(
-                        "Queued online-only Day " + reward.milestone()
-                                + " reward for " + playerName + " until next login."
+                        "Queued Day " + reward.milestone() + " reward for " + playerName + " until next login."
                 );
                 return true;
             }
@@ -177,7 +185,7 @@ public final class RewardService {
             return false;
         }
 
-        if (!dispatchCommandsSafely(record, playerName, commands)) {
+        if (!dispatchActionsSafely(uuid, record, playerName, commands)) {
             return false;
         }
 
@@ -245,20 +253,20 @@ public final class RewardService {
         GuildMultiplierSettings multSettings = rewardConfig == null
                 ? GuildMultiplierSettings.disabled()
                 : rewardConfig.getGuildMultipliers();
-        GuildMultiplierSettings.MultiplierBreakdown breakdown = resolvePlayerBreakdown(uuid, multSettings, reward.applyGuildMultiplier());
+        GuildMultiplierSettings.MultiplierBreakdown breakdown =
+                resolvePlayerBreakdown(uuid, multSettings, reward.applyGuildMultiplier());
         GuildMultiplierSettings.MultiplierBreakdown effective =
                 reward.applyGuildMultiplier() ? breakdown : GuildMultiplierSettings.MultiplierBreakdown.none();
         GuildMultiplierSettings.TemplateVars vars = reward.varsFor(uuid, name, streak, false);
 
-        List<String> baseCmds = reward.renderCommands(uuid, name, streak, false, effective);
-        int bonusRolls = 0;
-        List<String> extraCmds = List.of();
-        if (reward.applyGuildMultiplier() && !reward.bonusCommands().isEmpty()) {
-            bonusRolls = multSettings.rollBonusCount(effective.totalMultiplier(), reward.bonusChanceMultiplier());
-            if (bonusRolls > 0) {
-                extraCmds = renderRepeated(reward.bonusCommands(), vars, effective, bonusRolls);
-            }
-        }
+        int bonusRolls = reward.applyGuildMultiplier()
+                ? multSettings.rollBonusCount(effective.totalMultiplier(), reward.bonusChanceMultiplier())
+                : 0;
+
+        List<String> baseCmds = reward.renderCommands(uuid, name, streak, false, effective, bonusRolls);
+        List<String> extraCmds = (bonusRolls > 0 && !reward.bonusCommands().isEmpty())
+                ? renderRepeated(reward.bonusCommands(), vars, effective, bonusRolls)
+                : List.of();
         List<String> commands = combineCommands(baseCmds, extraCmds);
         if (commands.isEmpty()) {
             return false;
@@ -266,7 +274,7 @@ public final class RewardService {
 
         for (String cmd : commands) {
             AtomicBoolean started = new AtomicBoolean(false);
-            if (!dispatchConsoleCommand(cmd, started)) {
+            if (!dispatchAction(uuid, cmd, started)) {
                 return false;
             }
         }
@@ -302,6 +310,8 @@ public final class RewardService {
             String rewardName,
             List<String> commandTemplates,
             List<String> bonusTemplates,
+            List<String> itemSpecs,
+            double money,
             String messageTemplate,
             String broadcastTemplate,
             boolean requireOnline,
@@ -317,21 +327,26 @@ public final class RewardService {
                         ? breakdown
                         : GuildMultiplierSettings.MultiplierBreakdown.none();
 
-        int bonusRolls = 0;
-        List<String> baseCmds = new ArrayList<>(commandTemplates.size());
+        int bonusRolls = (applyMultiplier && multSettings != null)
+                ? multSettings.rollBonusCount(effective.totalMultiplier(), bonusChanceMultiplier)
+                : 0;
+
+        boolean online = isPlayerOnline(targetUuid);
+        List<String> baseCmds = new ArrayList<>();
+        baseCmds.addAll(GuildMultiplierSettings.buildNativeActions(itemSpecs, money, effective.totalMultiplier()));
         for (String tpl : commandTemplates) {
             if (tpl != null && !tpl.isBlank()) {
-                baseCmds.add(GuildMultiplierSettings.applyVars(tpl, vars, effective, 0));
+                baseCmds.add(online
+                        ? GuildMultiplierSettings.applyVars(tpl, vars, effective, bonusRolls)
+                        : applyVarsPreservingPlayerPlaceholder(tpl, vars, effective, bonusRolls));
             }
         }
 
-        List<String> extraCmds = List.of();
-        if (applyMultiplier && multSettings != null && bonusTemplates != null && !bonusTemplates.isEmpty()) {
-            bonusRolls = multSettings.rollBonusCount(effective.totalMultiplier(), bonusChanceMultiplier);
-            if (bonusRolls > 0) {
-                extraCmds = renderRepeated(bonusTemplates, vars, effective, bonusRolls);
-            }
-        }
+        List<String> extraCmds = (bonusRolls > 0 && bonusTemplates != null && !bonusTemplates.isEmpty())
+                ? (online
+                        ? renderRepeated(bonusTemplates, vars, effective, bonusRolls)
+                        : renderRepeatedPreservingPlayer(bonusTemplates, vars, effective, bonusRolls))
+                : List.of();
 
         List<String> commands = combineCommands(baseCmds, extraCmds);
         if (commands.isEmpty()) {
@@ -351,8 +366,11 @@ public final class RewardService {
                 ? multSettings.renderBonusNotification(effective, bonusRolls)
                 : "";
 
-        PlayerRecord record = store.getOrCreate(targetUuid, targetName);
-        if (requireOnline && !isPlayerOnline(targetUuid)) {
+        boolean unresolvableName = targetName == null || targetName.isBlank() || targetName.equals(targetUuid.toString());
+        boolean mustQueue = !online && (requireOnline || containsItemAction(commands) || unresolvableName);
+
+        PlayerRecord record = store.getOrCreate(targetUuid, unresolvableName ? "Unknown" : targetName);
+        if (mustQueue) {
             record.addQueuedReward(new QueuedReward(
                     claimId,
                     "guild",
@@ -369,9 +387,9 @@ public final class RewardService {
 
         for (String cmd : commands) {
             AtomicBoolean started = new AtomicBoolean(false);
-            if (!dispatchConsoleCommand(cmd, started)) {
+            if (!dispatchAction(targetUuid, cmd, started)) {
                 plugin.getLogger().severe(
-                        "Guild reward command returned false for " + targetName + ": " + cmd
+                        "Guild reward action failed for " + targetName + ": " + cmd
                 );
                 return false;
             }
@@ -382,6 +400,35 @@ public final class RewardService {
             notifyPlayer(targetUuid, "notifications.guild-bonus.enabled", bonusNotice);
         }
         return true;
+    }
+
+    private static String applyVarsPreservingPlayerPlaceholder(
+            String template,
+            GuildMultiplierSettings.TemplateVars vars,
+            GuildMultiplierSettings.MultiplierBreakdown effective,
+            int bonusRolls
+    ) {
+        String sentinel = "__KZ_PLAYER_TOKEN__";
+        String preserved = template.replace("{player}", sentinel);
+        String rendered = GuildMultiplierSettings.applyVars(preserved, vars, effective, bonusRolls);
+        return rendered.replace(sentinel, "{player}");
+    }
+
+    private static List<String> renderRepeatedPreservingPlayer(
+            List<String> templates,
+            GuildMultiplierSettings.TemplateVars vars,
+            GuildMultiplierSettings.MultiplierBreakdown effective,
+            int rolls
+    ) {
+        List<String> out = new ArrayList<>(templates.size() * rolls);
+        for (int i = 0; i < rolls; i++) {
+            for (String tpl : templates) {
+                if (tpl != null && !tpl.isBlank()) {
+                    out.add(applyVarsPreservingPlayerPlaceholder(tpl, vars, effective, rolls));
+                }
+            }
+        }
+        return out;
     }
 
     public GuildMultiplierSettings.MultiplierBreakdown resolvePlayerBreakdown(
@@ -435,6 +482,15 @@ public final class RewardService {
         return combined;
     }
 
+    private static boolean containsItemAction(List<String> actions) {
+        for (String action : actions) {
+            if (action != null && action.startsWith(GuildMultiplierSettings.ITEM_ACTION_PREFIX)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static String combineMessages(String primary, String secondary) {
         if (secondary == null || secondary.isBlank()) {
             return primary == null ? "" : primary;
@@ -478,10 +534,10 @@ public final class RewardService {
                         String rendered = cmd.replace("{player}", playerName);
                         AtomicBoolean started = new AtomicBoolean(false);
                         try {
-                            if (!dispatchConsoleCommand(rendered, started)) {
+                            if (!dispatchAction(uuid, rendered, started)) {
                                 ok = false;
                                 plugin.getLogger().severe(
-                                        "Queued reward command returned false for " + playerName + ": " + rendered
+                                        "Queued reward action failed for " + playerName + ": " + rendered
                                 );
                                 break;
                             }
@@ -519,7 +575,9 @@ public final class RewardService {
                                 notifyPlayer(uuid, notifyKey, line);
                             }
                         }
-                        broadcastMessage(queued.broadcast());
+                        if (!queued.isGuild()) {
+                            broadcastMessage(queued.broadcast());
+                        }
                     }
                 } finally {
                     deliveringClaims.remove(queued.claimId());
@@ -532,12 +590,12 @@ public final class RewardService {
         });
     }
 
-    public boolean dispatchCommandsSafely(PlayerRecord record, String playerName, List<String> commands) {
+    public boolean dispatchActionsSafely(UUID uuid, PlayerRecord record, String playerName, List<String> commands) {
         for (String command : commands) {
             AtomicBoolean dispatchStarted = new AtomicBoolean(false);
             boolean dispatched;
             try {
-                dispatched = dispatchConsoleCommand(command, dispatchStarted);
+                dispatched = dispatchAction(uuid, command, dispatchStarted);
             } catch (RuntimeException exception) {
                 if (!dispatchStarted.get()) {
                     synchronized (record) {
@@ -560,7 +618,7 @@ public final class RewardService {
 
             if (!dispatched) {
                 plugin.getLogger().severe(
-                        "Reward command returned false for " + playerName
+                        "Reward action failed for " + playerName
                                 + ". Claim " + record.getPendingRewardId() + " requires manual review."
                 );
                 return false;
@@ -569,11 +627,104 @@ public final class RewardService {
         return true;
     }
 
-    public boolean dispatchConsoleCommand(String command, AtomicBoolean dispatchStarted) {
+    public boolean dispatchAction(UUID uuid, String action, AtomicBoolean dispatchStarted) {
+        if (action == null || action.isBlank()) {
+            return true;
+        }
+        if (action.startsWith(GuildMultiplierSettings.ITEM_ACTION_PREFIX)) {
+            return grantNativeItem(uuid, action.substring(GuildMultiplierSettings.ITEM_ACTION_PREFIX.length()), dispatchStarted);
+        }
+        if (action.startsWith(GuildMultiplierSettings.MONEY_ACTION_PREFIX)) {
+            return grantNativeMoney(uuid, action.substring(GuildMultiplierSettings.MONEY_ACTION_PREFIX.length()), dispatchStarted);
+        }
+        return dispatchConsoleCommand(action, dispatchStarted);
+    }
+
+    private boolean grantNativeItem(UUID uuid, String payload, AtomicBoolean dispatchStarted) {
+        String[] parts = payload.split(":", 2);
+        Material material = Material.matchMaterial(parts[0]);
+        if (material == null || !material.isItem()) {
+            plugin.getLogger().warning("Invalid reward item material '" + parts[0] + "'.");
+            return false;
+        }
+        int totalAmount = 1;
+        if (parts.length == 2) {
+            try {
+                totalAmount = Math.max(1, Integer.parseInt(parts[1]));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+
+        Player player = plugin.getServer().getPlayer(uuid);
+        if (player == null || !player.isOnline()) {
+            return false;
+        }
+
+        int finalAmount = totalAmount;
+        if (plugin.getServer().isOwnedByCurrentRegion(player)) {
+            dispatchStarted.set(true);
+            return giveItemsOnEntityThread(player, material, finalAmount);
+        }
+
+        CompletableFuture<Boolean> future = new CompletableFuture<>();
+        boolean scheduled = player.getScheduler().run(plugin, task -> {
+            if (!dispatchStarted.compareAndSet(false, true)) {
+                return;
+            }
+            if (!player.isOnline()) {
+                future.complete(false);
+                return;
+            }
+            try {
+                future.complete(giveItemsOnEntityThread(player, material, finalAmount));
+            } catch (RuntimeException exception) {
+                future.completeExceptionally(exception);
+            }
+        }, () -> future.complete(false)) != null;
+
+        if (!scheduled) {
+            return false;
+        }
+
+        return awaitFuture(future, dispatchStarted, "entity scheduler for item grant");
+    }
+
+    private static boolean giveItemsOnEntityThread(Player player, Material material, int amount) {
+        int remaining = amount;
+        int maxStack = Math.max(1, material.getMaxStackSize());
+        List<ItemStack> stacks = new ArrayList<>();
+        while (remaining > 0) {
+            int batch = Math.min(remaining, maxStack);
+            stacks.add(new ItemStack(material, batch));
+            remaining -= batch;
+        }
+
+        Map<Integer, ItemStack> leftovers = player.getInventory().addItem(stacks.toArray(ItemStack[]::new));
+        for (ItemStack extra : leftovers.values()) {
+            player.getWorld().dropItemNaturally(player.getLocation(), extra);
+        }
+        return true;
+    }
+
+    private boolean grantNativeMoney(UUID uuid, String rawAmount, AtomicBoolean dispatchStarted) {
+        if (economyHook == null || !economyHook.isEnabled()) {
+            plugin.getLogger().warning("Vault economy is unavailable; skipping money reward.");
+            return true;
+        }
+        double amount;
+        try {
+            amount = Double.parseDouble(rawAmount.trim());
+        } catch (NumberFormatException exception) {
+            return false;
+        }
+        if (amount <= 0.0) {
+            return true;
+        }
+
+        var offlinePlayer = plugin.getServer().getOfflinePlayer(uuid);
         if (plugin.getServer().isGlobalTickThread()) {
             dispatchStarted.set(true);
-            ConsoleCommandSender console = plugin.getServer().getConsoleSender();
-            return plugin.getServer().dispatchCommand(console, command);
+            return economyHook.deposit(offlinePlayer, amount);
         }
 
         CompletableFuture<Boolean> future = new CompletableFuture<>();
@@ -582,13 +733,48 @@ public final class RewardService {
                 return;
             }
             try {
-                ConsoleCommandSender console = plugin.getServer().getConsoleSender();
-                future.complete(plugin.getServer().dispatchCommand(console, command));
+                future.complete(economyHook.deposit(offlinePlayer, amount));
             } catch (RuntimeException exception) {
                 future.completeExceptionally(exception);
             }
         });
 
+        return awaitFuture(future, dispatchStarted, "global scheduler for Vault deposit");
+    }
+
+    public boolean dispatchConsoleCommand(String command, AtomicBoolean dispatchStarted) {
+        if (plugin.getServer().isGlobalTickThread()) {
+            dispatchStarted.set(true);
+            return plugin.getServer().dispatchCommand(resolveCommandSender(), command);
+        }
+
+        CompletableFuture<Boolean> future = new CompletableFuture<>();
+        plugin.getServer().getGlobalRegionScheduler().execute(plugin, () -> {
+            if (!dispatchStarted.compareAndSet(false, true)) {
+                return;
+            }
+            try {
+                future.complete(plugin.getServer().dispatchCommand(resolveCommandSender(), command));
+            } catch (RuntimeException exception) {
+                future.completeExceptionally(exception);
+            }
+        });
+
+        return awaitFuture(future, dispatchStarted, "global region scheduler to dispatch command");
+    }
+
+    private CommandSender resolveCommandSender() {
+        if (plugin.getConfig().getBoolean("processing.silent-command-dispatch", false)) {
+            return plugin.getServer().createCommandSender(ignored -> {});
+        }
+        return plugin.getServer().getConsoleSender();
+    }
+
+    private boolean awaitFuture(
+            CompletableFuture<Boolean> future,
+            AtomicBoolean dispatchStarted,
+            String description
+    ) {
         long deadlineNanos = System.nanoTime()
                 + TimeUnit.MILLISECONDS.toNanos(COMMAND_DISPATCH_TIMEOUT_MILLIS);
 
@@ -596,9 +782,7 @@ public final class RewardService {
             long remainingMillis = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
             if (remainingMillis <= 0L) {
                 dispatchStarted.compareAndSet(false, true);
-                throw new IllegalStateException(
-                        "Timed out waiting for the global region scheduler to dispatch command."
-                );
+                throw new IllegalStateException("Timed out waiting for the " + description + ".");
             }
 
             try {
@@ -607,21 +791,21 @@ public final class RewardService {
             } catch (InterruptedException exception) {
                 Thread.currentThread().interrupt();
                 dispatchStarted.compareAndSet(false, true);
-                throw new IllegalStateException("Interrupted while waiting for command dispatch.", exception);
+                throw new IllegalStateException("Interrupted while waiting for " + description + ".", exception);
             } catch (ExecutionException exception) {
                 Throwable cause = exception.getCause();
                 if (cause instanceof RuntimeException runtimeException) {
                     throw runtimeException;
                 }
-                throw new IllegalStateException("Command dispatch failed.", cause);
+                throw new IllegalStateException("Reward dispatch failed.", cause);
             }
         }
 
         if (dispatchStarted.compareAndSet(false, true)) {
-            throw new IllegalStateException("Server shutdown stopped command dispatch before execution.");
+            throw new IllegalStateException("Server shutdown stopped reward dispatch before execution.");
         }
 
-        throw new IllegalStateException("Server shutdown stopped command dispatch before completion.");
+        throw new IllegalStateException("Server shutdown stopped reward dispatch before completion.");
     }
 
     public void notifyPlayer(UUID uuid, String configEnabledPath, String message) {

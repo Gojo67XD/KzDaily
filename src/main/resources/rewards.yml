@@ -17,12 +17,17 @@
 #   {guild_size}          - Total guild member count
 #   {guild_online}        - Online guild member count
 #   {guild_role}          - Player's guild role (OWNER, OFFICER, MEMBER, NONE)
-#   {bonus_rolls}         - Number of extra chance rolls triggered on this reward
+#   {bonus_rolls}         - Extra chance rolls triggered on this reward (0, 1, 2...)
+#   {total_rolls}         - Total combined rolls (1 + bonus_rolls), ideal for single-command stacking
 #
-# Scaled numeric tokens inside commands:
+# Scaled numeric tokens inside commands and item quantities:
 #   {scaled:N}            - round(N * multiplier)
 #   {scaled_floor:N}      - floor(N * multiplier)
 #   {scaled_ceil:N}       - ceil(N * multiplier)
+#
+# Direct non-console rewards (avoids console command spam):
+#   items: ["DIAMOND:{scaled:2}"]   - Grants items directly into player inventory
+#   money: 500                      - Deposits directly via Vault Economy
 
 guild-multipliers:
   enabled: true
@@ -52,10 +57,9 @@ guild-multipliers:
   online-member-bonus: 0.02
   online-member-bonus-cap: 0.25
 
-  # Chance system for indivisible rewards (like crate keys):
+  # Chance system for extra reward rolls:
   #   bonus = (multiplier - 1.0) * bonus-chance-multiplier
-  #   floor(bonus) guaranteed extra runs + remainder probability of +1 extra run of 'bonus-commands'.
-  # Example: at 1.50x -> 0 guaranteed + 50% chance for +1 run; at 2.25x -> 1 guaranteed + 25% chance.
+  #   floor(bonus) guaranteed extra rolls + remainder probability of +1 extra roll.
   chance-system:
     enabled: true
     notify-bonus: true
@@ -70,10 +74,10 @@ streak-rewards:
   days:
     "1":
       name: "Day 1 Starter"
-      commands:
-        - "give {player} bread {scaled:4}"
-      bonus-commands:
-        - "give {player} bread 2"
+      items:
+        - "BREAD:{scaled:4}"
+      commands: []
+      bonus-commands: []
       apply-guild-multiplier: true
       bonus-chance-multiplier: 1.0
       message: "&a&lDay 1 Reward! &7Thanks for playing today!"
@@ -81,10 +85,10 @@ streak-rewards:
       count-as-seasonal-key: false
     "3":
       name: "3-Day Streak"
-      commands:
-        - "give {player} diamond {scaled:2}"
-      bonus-commands:
-        - "give {player} diamond 1"
+      items:
+        - "DIAMOND:{scaled:2}"
+      commands: []
+      bonus-commands: []
       apply-guild-multiplier: true
       bonus-chance-multiplier: 1.0
       message: "&b&l3-Day Streak! &7You received &b{scaled:2} Diamonds&7!"
@@ -92,10 +96,10 @@ streak-rewards:
       count-as-seasonal-key: false
     "7":
       name: "Weekly Streak"
-      commands:
-        - "give {player} emerald {scaled:4}"
-      bonus-commands:
-        - "give {player} emerald 2"
+      items:
+        - "EMERALD:{scaled:4}"
+      commands: []
+      bonus-commands: []
       apply-guild-multiplier: true
       bonus-chance-multiplier: 1.0
       message: "&e&l7-Day Streak! &7You received &a{scaled:4} Emeralds&7!"
@@ -103,10 +107,10 @@ streak-rewards:
       count-as-seasonal-key: false
     "14":
       name: "Two-Week Streak"
-      commands:
-        - "give {player} golden_apple {scaled:2}"
-      bonus-commands:
-        - "give {player} golden_apple 1"
+      items:
+        - "GOLDEN_APPLE:{scaled:2}"
+      commands: []
+      bonus-commands: []
       apply-guild-multiplier: true
       bonus-chance-multiplier: 1.0
       message: "&6&l14-Day Streak! &7You received &6{scaled:2} Golden Apples&7!"
@@ -115,14 +119,13 @@ streak-rewards:
     "30":
       name: "Monthly Seasonal Key"
       commands:
-        - "pcrates giveKey seasonal {player} 1"
-      bonus-commands:
-        - "pcrates giveKey seasonal {player} 1"
+        - "pcrates giveKey seasonal {player} {total_rolls}"
+      bonus-commands: []
       apply-guild-multiplier: true
       bonus-chance-multiplier: 1.0
-      message: "&6&lStreak Reward! &7You've received &e1 Seasonal Key &7for completing your 30-day streak!"
+      message: "&6&lStreak Reward! &7You've received &e{total_rolls} Seasonal Key(s) &7for completing your 30-day streak!"
       broadcast: ""
-      require-online: false
+      require-online: true
       count-as-seasonal-key: true
 
 referral-rewards:
@@ -133,8 +136,9 @@ referral-rewards:
   milestones:
     "1":
       name: "First Referral"
-      commands:
-        - "give {player} diamond 2"
+      items:
+        - "DIAMOND:2"
+      commands: []
       bonus-commands: []
       apply-guild-multiplier: false
       bonus-chance-multiplier: 0.0
@@ -143,8 +147,9 @@ referral-rewards:
       count-as-seasonal-key: false
     "5":
       name: "5 Qualified Referrals"
-      commands:
-        - "give {player} diamond_block 1"
+      items:
+        - "DIAMOND_BLOCK:1"
+      commands: []
       bonus-commands: []
       apply-guild-multiplier: false
       bonus-chance-multiplier: 0.0
@@ -160,5 +165,5 @@ referral-rewards:
       bonus-chance-multiplier: 0.0
       message: "&a&lReferral Reward! &7You've received a Seasonal Key for reaching 10 qualified referrals!"
       broadcast: ""
-      require-online: false
+      require-online: true
       count-as-seasonal-key: true
