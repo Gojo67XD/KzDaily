@@ -1,21 +1,153 @@
-name: KzDaily
-version: '2.0.1'
-main: com.kzdaily.KzDailyPlugin
+name: KzDailyRewards
+version: '3.0.0'
+main: com.kzdailyrewards.KzDailyRewardsPlugin
 api-version: '26.3'
-folia-supported: true
+canvas-supported: true
 author: Kz1eu
-description: Tracks eligible daily and total player playtime.
+description: Combined active daily playtime tracker, multi-day login streak rewards, and referral milestone rewards for Canvas.
 
 softdepend:
   - PlaceholderAPI
+  - KibbelsReferals
+  - LuckPerms
+  - BMCGuilds
+
+libraries:
+  - com.zaxxer:HikariCP:7.1.0
+  - org.xerial:sqlite-jdbc:3.55.0.0
+  - com.mysql:mysql-connector-j:26.10.0
+  - org.mariadb.jdbc:mariadb-java-client:4.0.0
+  - org.postgresql:postgresql:42.7.15
+  - com.clickhouse:clickhouse-jdbc:0.11.3
+  - org.mongodb:mongodb-driver-sync:5.17.0
 
 commands:
-  kzdaily:
-    description: View eligible playtime, plugin information, and version.
-    usage: /kzdaily [info|version|time|stats <online-player>]
-    aliases: [dailytime]
+  daily:
+    description: View eligible playtime, login streak, rewards, and referral progress.
+    usage: /daily [time|streak [player]|rewards|claim|refer [player]|guild [player]|info|version|help]
+    aliases: [kzdailyrewards, kzdaily, kzrewards, dailytime, streak]
+    permission: kzdailyrewards.command.use
+  dailyadmin:
+    description: KzDailyRewards administration commands.
+    usage: /dailyadmin <stats|debugtime|pending|resolve|setstreak|addstreak|resetstreak|addtime|givereward|guild|process|reload>
+    aliases: [kzdailyrewardsadmin, kzrewardsadmin, kzdailyadmin]
+    permission: kzdailyrewards.admin
 
 permissions:
-  kzdaily.admin:
-    description: Allows viewing diagnostics for online players.
+  kzdailyrewards.all:
+    description: Grants access to all KzDailyRewards commands and subcommands.
+    default: op
+    children:
+      kzdailyrewards.user: true
+      kzdailyrewards.admin: true
+
+  kzdailyrewards.user:
+    description: Grants all standard player commands.
+    default: true
+    children:
+      kzdailyrewards.command.use: true
+      kzdailyrewards.command.time: true
+      kzdailyrewards.command.streak: true
+      kzdailyrewards.command.rewards: true
+      kzdailyrewards.command.claim: true
+      kzdailyrewards.command.refer: true
+      kzdailyrewards.command.guild: true
+      kzdailyrewards.command.info: true
+      kzdailyrewards.command.version: true
+      kzdailyrewards.command.help: true
+
+  kzdailyrewards.admin:
+    description: Grants all KzDailyRewards admin commands and subcommands.
+    default: op
+    children:
+      kzdailyrewards.command.streak.others: true
+      kzdailyrewards.command.refer.others: true
+      kzdailyrewards.command.guild.others: true
+      kzdailyrewards.command.admin.stats: true
+      kzdailyrewards.command.admin.debugtime: true
+      kzdailyrewards.command.admin.pending: true
+      kzdailyrewards.command.admin.resolve: true
+      kzdailyrewards.command.admin.setstreak: true
+      kzdailyrewards.command.admin.addstreak: true
+      kzdailyrewards.command.admin.resetstreak: true
+      kzdailyrewards.command.admin.addtime: true
+      kzdailyrewards.command.admin.givereward: true
+      kzdailyrewards.command.admin.guild: true
+      kzdailyrewards.command.admin.process: true
+      kzdailyrewards.command.admin.reload: true
+
+  kzdailyrewards.command.use:
+    description: Base permission for /daily.
+    default: true
+  kzdailyrewards.command.time:
+    description: View your daily active playtime.
+    default: true
+  kzdailyrewards.command.streak:
+    description: View your login streak.
+    default: true
+  kzdailyrewards.command.streak.others:
+    description: Inspect another player's login streak.
+    default: op
+  kzdailyrewards.command.rewards:
+    description: View configured streak and referral milestones.
+    default: true
+  kzdailyrewards.command.claim:
+    description: Claim queued online-only rewards.
+    default: true
+  kzdailyrewards.command.refer:
+    description: View your referral milestone progress.
+    default: true
+  kzdailyrewards.command.refer.others:
+    description: View another player's referral milestone progress.
+    default: op
+  kzdailyrewards.command.guild:
+    description: View your guild reward multiplier, activity goal, and streak.
+    default: true
+  kzdailyrewards.command.guild.others:
+    description: View another player's guild reward status.
+    default: op
+  kzdailyrewards.command.info:
+    description: View plugin information.
+    default: true
+  kzdailyrewards.command.version:
+    description: View plugin version.
+    default: true
+  kzdailyrewards.command.help:
+    description: View command help.
+    default: true
+  kzdailyrewards.command.admin.stats:
+    description: Inspect full player playtime and streak diagnostics.
+    default: op
+  kzdailyrewards.command.admin.debugtime:
+    description: Inspect eligible playtime for a specific date.
+    default: op
+  kzdailyrewards.command.admin.pending:
+    description: Inspect pending reward claims requiring review.
+    default: op
+  kzdailyrewards.command.admin.resolve:
+    description: Clear a pending reward claim after manual review.
+    default: op
+  kzdailyrewards.command.admin.setstreak:
+    description: Set a player's current login streak.
+    default: op
+  kzdailyrewards.command.admin.addstreak:
+    description: Add days to a player's login streak.
+    default: op
+  kzdailyrewards.command.admin.resetstreak:
+    description: Reset a player's login streak and cycle milestones.
+    default: op
+  kzdailyrewards.command.admin.addtime:
+    description: Add eligible playtime minutes for today.
+    default: op
+  kzdailyrewards.command.admin.givereward:
+    description: Manually grant a configured streak day reward.
+    default: op
+  kzdailyrewards.command.admin.guild:
+    description: Inspect and manage guild streaks and size milestones.
+    default: op
+  kzdailyrewards.command.admin.process:
+    description: Trigger completed-date streak processing immediately.
+    default: op
+  kzdailyrewards.command.admin.reload:
+    description: Reload config.yml and rewards.yml.
     default: op

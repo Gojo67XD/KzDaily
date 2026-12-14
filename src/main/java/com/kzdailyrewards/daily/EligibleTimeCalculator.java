@@ -1,5 +1,4 @@
-
-package com.kzdaily;
+package com.kzdailyrewards.daily;
 
 import java.time.Instant;
 import java.time.LocalDate;
@@ -7,12 +6,12 @@ import java.time.ZoneId;
 import java.util.Map;
 import java.util.TreeMap;
 
-final class EligibleTimeCalculator {
+public final class EligibleTimeCalculator {
 
     private EligibleTimeCalculator() {
     }
 
-    static Map<LocalDate, Long> splitEligibleSeconds(
+    public static Map<LocalDate, Long> splitEligibleSeconds(
             long startSecond,
             long nowSecond,
             long lastActivitySecond,
@@ -21,8 +20,9 @@ final class EligibleTimeCalculator {
     ) {
         Map<LocalDate, Long> result = new TreeMap<>();
 
-        long afkDeadline = lastActivitySecond + afkTimeoutSeconds;
-        long creditUntil = Math.min(nowSecond, afkDeadline);
+        long creditUntil = afkTimeoutSeconds <= 0L
+                ? nowSecond
+                : Math.min(nowSecond, lastActivitySecond + afkTimeoutSeconds);
         long cursor = startSecond;
 
         while (cursor < creditUntil) {

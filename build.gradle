@@ -1,29 +1,50 @@
-
 plugins {
     id 'java'
 }
 
-group = 'com.kzdaily'
-version = '2.0.0'
+group = 'com.kzdailyrewards'
+version = '3.0.0'
 
 repositories {
+    mavenCentral()
+
+    maven {
+        name = 'canvasmc'
+        url = 'https://maven.canvasmc.io/releases'
+    }
+
     maven {
         name = 'papermc'
         url = 'https://repo.papermc.io/repository/maven-public/'
     }
 
     maven {
+        name = 'minecraft'
+        url = 'https://libraries.minecraft.net'
+    }
+
+    maven {
         name = 'placeholderapi'
         url = 'https://repo.extendedclip.com/releases/'
     }
-
-    mavenCentral()
 }
 
 dependencies {
-    compileOnly 'io.papermc.paper:paper-api:26.3.build.+'
+    compileOnly 'io.canvasmc.canvas:canvas-api:26.3.build.+'
     compileOnly 'me.clip:placeholderapi:2.11.6'
+    compileOnly 'net.luckperms:api:5.5'
+    compileOnly 'com.zaxxer:HikariCP:7.1.0'
+    compileOnly 'org.xerial:sqlite-jdbc:3.55.0.0'
+    compileOnly 'com.mysql:mysql-connector-j:26.10.0'
+    compileOnly 'org.mariadb.jdbc:mariadb-java-client:4.0.0'
+    compileOnly 'org.postgresql:postgresql:42.7.15'
+    compileOnly 'com.clickhouse:clickhouse-jdbc:0.11.3'
+    compileOnly 'org.mongodb:mongodb-driver-sync:5.17.0'
+    compileOnly fileTree('../KibbelsReferals/build/libs') { include '*.jar' }
+    compileOnly files('../guild plugin/BMCGuilds-2.4.8.jar')
 
+    testImplementation files('../guild plugin/BMCGuilds-2.4.8.jar')
+    testImplementation 'io.canvasmc.canvas:canvas-api:26.3.build.+'
     testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.13.4'
 }

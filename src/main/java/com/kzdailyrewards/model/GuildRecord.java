@@ -1,0 +1,224 @@
+package com.kzdailyrewards.model;
+
+import java.time.LocalDate;
+import java.util.Set;
+import java.util.TreeSet;
+
+/**
+ * Persistent state for a single guild keyed strictly by BMCGuilds unique guild_id.
+ */
+public final class GuildRecord {
+
+    private final long guildId;
+    private String name = "";
+    private int currentStreak;
+    private int longestStreak;
+    private LocalDate lastProcessedDate;
+    private LocalDate lastQualifiedDate;
+    private int lastQualifiedMembers;
+    private int totalRewardsGranted;
+    private final Set<Integer> claimedStreakMilestones = new TreeSet<>();
+    private final Set<Integer> claimedSizeMilestones = new TreeSet<>();
+
+    private long changeVersion;
+    private long savedVersion;
+
+    public GuildRecord(long guildId, String name) {
+        this.guildId = guildId;
+        this.name = name == null ? "" : name;
+    }
+
+    public long getGuildId() {
+        return guildId;
+    }
+
+    public synchronized String getName() {
+        return name;
+    }
+
+    public synchronized void setName(String name) {
+        if (name != null && !name.isBlank() && !name.equals(this.name)) {
+            this.name = name;
+            changeVersion++;
+        }
+    }
+
+    public synchronized int getCurrentStreak() {
+        return currentStreak;
+    }
+
+    public synchronized void setCurrentStreak(int currentStreak) {
+        int clamped = Math.max(0, currentStreak);
+        if (clamped != this.currentStreak) {
+            this.currentStreak = clamped;
+            changeVersion++;
+        }
+    }
+
+    public synchronized int getLongestStreak() {
+        return longestStreak;
+    }
+
+    public synchronized void setLongestStreak(int longestStreak) {
+        int clamped = Math.max(0, longestStreak);
+        if (clamped != this.longestStreak) {
+            this.longestStreak = clamped;
+            changeVersion++;
+        }
+    }
+
+    public synchronized LocalDate getLastProcessedDate() {
+        return lastProcessedDate;
+    }
+
+    public synchronized void setLastProcessedDate(LocalDate lastProcessedDate) {
+        if (lastProcessedDate == null ? this.lastProcessedDate != null : !lastProcessedDate.equals(this.lastProcessedDate)) {
+            this.lastProcessedDate = lastProcessedDate;
+            changeVersion++;
+        }
+    }
+
+    public synchronized LocalDate getLastQualifiedDate() {
+        return lastQualifiedDate;
+    }
+
+    public synchronized void setLastQualifiedDate(LocalDate lastQualifiedDate) {
+        if (lastQualifiedDate == null ? this.lastQualifiedDate != null : !lastQualifiedDate.equals(this.lastQualifiedDate)) {
+            this.lastQualifiedDate = lastQualifiedDate;
+            changeVersion++;
+        }
+    }
+
+    public synchronized int getLastQualifiedMembers() {
+        return lastQualifiedMembers;
+    }
+
+    public synchronized void setLastQualifiedMembers(int lastQualifiedMembers) {
+        int clamped = Math.max(0, lastQualifiedMembers);
+        if (clamped != this.lastQualifiedMembers) {
+            this.lastQualifiedMembers = clamped;
+            changeVersion++;
+        }
+    }
+
+    public synchronized int getTotalRewardsGranted() {
+        return totalRewardsGranted;
+    }
+
+    public synchronized void incrementRewardsGranted() {
+        this.totalRewardsGranted++;
+        changeVersion++;
+    }
+
+    public synchronized boolean hasClaimedStreakMilestone(int day) {
+        return claimedStreakMilestones.contains(day);
+    }
+
+    public synchronized boolean markStreakMilestoneClaimed(int day) {
+        if (claimedStreakMilestones.add(day)) {
+            changeVersion++;
+            return true;
+        }
+        return false;
+    }
+
+    public synchronized void clearClaimedStreakMilestones() {
+        if (!claimedStreakMilestones.isEmpty()) {
+            claimedStreakMilestones.clear();
+            changeVersion++;
+        }
+    }
+
+    public synchronized Set<Integer> getClaimedStreakMilestones() {
+        return Set.copyOf(claimedStreakMilestones);
+    }
+
+    public synchronized boolean hasClaimedSizeMilestone(int members) {
+        return claimedSizeMilestones.contains(members);
+    }
+
+    public synchronized boolean markSizeMilestoneClaimed(int members) {
+        if (claimedSizeMilestones.add(members)) {
+            changeVersion++;
+            return true;
+        }
+        return false;
+    }
+
+    public synchronized Set<Integer> getClaimedSizeMilestones() {
+        return Set.copyOf(claimedSizeMilestones);
+    }
+
+    public synchronized void loadFields(
+            String name,
+            int currentStreak,
+            int longestStreak,
+            LocalDate lastProcessedDate,
+            LocalDate lastQualifiedDate,
+            int lastQualifiedMembers,
+            int totalRewardsGranted,
+            Set<Integer> claimedStreak,
+            Set<Integer> claimedSize
+    ) {
+        if (name != null && !name.isBlank()) {
+            this.name = name;
+        }
+        this.currentStreak = Math.max(0, currentStreak);
+        this.longestStreak = Math.max(this.currentStreak, longestStreak);
+        this.lastProcessedDate = lastProcessedDate;
+        this.lastQualifiedDate = lastQualifiedDate;
+        this.lastQualifiedMembers = Math.max(0, lastQualifiedMembers);
+        this.totalRewardsGranted = Math.max(0, totalRewardsGranted);
+        this.claimedStreakMilestones.clear();
+        if (claimedStreak != null) {
+            this.claimedStreakMilestones.addAll(claimedStreak);
+        }
+        this.claimedSizeMilestones.clear();
+        if (claimedSize != null) {
+            this.claimedSizeMilestones.addAll(claimedSize);
+        }
+    }
+
+    public synchronized boolean isDirty() {
+        return changeVersion != savedVersion;
+    }
+
+    public synchronized void markDirty() {
+        changeVersion++;
+    }
+
+    public synchronized void markSaved(long version) {
+        savedVersion = version;
+    }
+
+    public synchronized Snapshot snapshot() {
+        return new Snapshot(
+                guildId,
+                name,
+                currentStreak,
+                longestStreak,
+                lastProcessedDate,
+                lastQualifiedDate,
+                lastQualifiedMembers,
+                totalRewardsGranted,
+                Set.copyOf(claimedStreakMilestones),
+                Set.copyOf(claimedSizeMilestones),
+                changeVersion
+        );
+    }
+
+    public record Snapshot(
+            long guildId,
+            String name,
+            int currentStreak,
+            int longestStreak,
+            LocalDate lastProcessedDate,
+            LocalDate lastQualifiedDate,
+            int lastQualifiedMembers,
+            int totalRewardsGranted,
+            Set<Integer> claimedStreakMilestones,
+            Set<Integer> claimedSizeMilestones,
+            long version
+    ) {
+    }
+}
