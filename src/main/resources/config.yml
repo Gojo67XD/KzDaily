@@ -56,6 +56,11 @@ notifications:
   guild-bonus:
     enabled: true
 
+integrations:
+  guilds:
+    # Master switch for BMCGuilds integration (guild multipliers, guild rewards, placeholders, commands).
+    enabled: true
+
 # Supported database types: sqlite, mysql, mariadb, postgresql, clickhouse, mongodb, yaml
 database:
   active-db: sqlite

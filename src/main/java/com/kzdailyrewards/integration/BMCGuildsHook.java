@@ -37,7 +37,14 @@ public final class BMCGuildsHook {
         this.plugin = plugin;
     }
 
+    public boolean isIntegrationEnabled() {
+        return plugin.getConfig().getBoolean("integrations.guilds.enabled", true);
+    }
+
     public boolean isAvailable() {
+        if (!isIntegrationEnabled()) {
+            return false;
+        }
         Plugin guildsPlugin = plugin.getServer().getPluginManager().getPlugin("BMCGuilds");
         return guildsPlugin != null && guildsPlugin.isEnabled() && BMCGuildsPlugin.get() != null;
     }

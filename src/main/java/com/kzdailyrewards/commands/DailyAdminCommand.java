@@ -342,10 +342,14 @@ public final class DailyAdminCommand implements TabExecutor {
         }
 
         BMCGuildsHook hook = plugin.getGuildsHook();
+        if (hook == null || !hook.isIntegrationEnabled()) {
+            sender.sendMessage("§cGuild integration is disabled in config.yml (integrations.guilds.enabled: false).");
+            return true;
+        }
         String sub = args[1].toLowerCase(Locale.ROOT);
         switch (sub) {
             case "checksize" -> {
-                if (hook == null || !hook.isAvailable()) {
+                if (!hook.isAvailable()) {
                     sender.sendMessage("§cBMCGuilds is not enabled.");
                     return true;
                 }
@@ -363,7 +367,7 @@ public final class DailyAdminCommand implements TabExecutor {
                 String query = args[2];
                 try {
                     long guildId = Long.parseLong(query);
-                    if (hook == null || !hook.isAvailable()) {
+                    if (!hook.isAvailable()) {
                         GuildRecord local = plugin.getStore().getGuild(guildId);
                         if (local == null) {
                             sender.sendMessage("§cNo stored record for guild #" + guildId + ".");
@@ -384,7 +388,7 @@ public final class DailyAdminCommand implements TabExecutor {
                 } catch (NumberFormatException ignored) {
                 }
 
-                if (hook == null || !hook.isAvailable()) {
+                if (!hook.isAvailable()) {
                     sender.sendMessage("§cBMCGuilds is not enabled.");
                     return true;
                 }

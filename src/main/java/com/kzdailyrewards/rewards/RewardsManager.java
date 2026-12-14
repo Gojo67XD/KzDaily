@@ -100,7 +100,9 @@ public final class RewardsManager {
                         + " streak milestones, " + rewardConfig.getReferralRewards().size()
                         + " referral milestones, " + guildRewardConfig.getSizeMilestones().size()
                         + " guild size milestones); storage: " + store.getStorageType()
-                        + (guildsHook != null && guildsHook.isAvailable() ? "; BMCGuilds hooked." : ".")
+                        + (guildsHook == null || !guildsHook.isIntegrationEnabled()
+                                ? "; guild integration disabled in config."
+                                : (guildsHook.isAvailable() ? "; BMCGuilds hooked." : "."))
         );
         return true;
     }
@@ -259,14 +261,16 @@ public final class RewardsManager {
                 TimeUnit.SECONDS
         );
 
-        long sizeInterval = Math.max(30L, guildRewardConfig.getSizeCheckIntervalSeconds());
-        guildSizeTask = plugin.getServer().getAsyncScheduler().runAtFixedRate(
-                plugin,
-                task -> guildProcessor.checkSizeMilestones(),
-                sizeInterval,
-                sizeInterval,
-                TimeUnit.SECONDS
-        );
+        if (guildsHook != null && guildsHook.isAvailable()) {
+            long sizeInterval = Math.max(30L, guildRewardConfig.getSizeCheckIntervalSeconds());
+            guildSizeTask = plugin.getServer().getAsyncScheduler().runAtFixedRate(
+                    plugin,
+                    task -> guildProcessor.checkSizeMilestones(),
+                    sizeInterval,
+                    sizeInterval,
+                    TimeUnit.SECONDS
+            );
+        }
     }
 
     public boolean isRunning() {

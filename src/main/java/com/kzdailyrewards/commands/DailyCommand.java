@@ -214,7 +214,8 @@ public final class DailyCommand implements TabExecutor {
         }
 
         GuildRewardConfig guildCfg = plugin.getRewardsManager().getGuildRewardConfig();
-        if (guildCfg != null && guildCfg.isEnabled()) {
+        BMCGuildsHook hook = plugin.getGuildsHook();
+        if (hook != null && hook.isIntegrationEnabled() && guildCfg != null && guildCfg.isEnabled()) {
             if (!guildCfg.getGuildStreakRewards().isEmpty()) {
                 sender.sendMessage("");
                 sender.sendMessage("§d§lGuild Streak Milestones §7(rewards_guilds.yml)");
@@ -378,6 +379,11 @@ public final class DailyCommand implements TabExecutor {
                 + " days §7(" + config.getStreakRewards().size() + " streak, "
                 + config.getReferralRewards().size() + " referral milestones)");
         sender.sendMessage("§7Storage backend: §f" + plugin.getStore().getStorageType());
+        BMCGuildsHook hook = plugin.getGuildsHook();
+        String guildStatus = (hook != null && hook.isIntegrationEnabled())
+                ? (hook.isAvailable() ? "§aEnabled (BMCGuilds hooked)" : "§eEnabled (BMCGuilds not found)")
+                : "§cDisabled in config.yml";
+        sender.sendMessage("§7Guild integration: " + guildStatus);
         sender.sendMessage("§8§m--------------------------------");
         return true;
     }
@@ -416,7 +422,11 @@ public final class DailyCommand implements TabExecutor {
         }
 
         BMCGuildsHook hook = plugin.getGuildsHook();
-        if (hook == null || !hook.isAvailable()) {
+        if (hook == null || !hook.isIntegrationEnabled()) {
+            sender.sendMessage("§cGuild integration is disabled in config.yml.");
+            return true;
+        }
+        if (!hook.isAvailable()) {
             sender.sendMessage("§cBMCGuilds is not enabled on this server.");
             return true;
         }
