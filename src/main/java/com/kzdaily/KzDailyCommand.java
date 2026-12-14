@@ -173,7 +173,7 @@ public final class KzDailyCommand
         sender.sendMessage(
                 ChatColor.YELLOW + "Version: "
                         + ChatColor.WHITE
-                        + plugin.getDescription().getVersion()
+                        + plugin.getPluginMeta().getVersion()
         );
 
         sender.sendMessage(

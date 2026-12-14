@@ -2,12 +2,13 @@ name: KzDaily
 version: '2.0.1'
 main: com.kzdaily.KzDailyPlugin
 api-version: '26.3'
-folia-supported: true
+canvas-supported: true
 author: Kz1eu
 description: Tracks eligible daily and total player playtime.
 
 softdepend:
   - PlaceholderAPI
+
 
 commands:
   kzdaily:
