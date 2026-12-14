@@ -9,6 +9,13 @@ description: Tracks eligible daily and total player playtime.
 softdepend:
   - PlaceholderAPI
 
+libraries:
+  - com.zaxxer:HikariCP:7.1.0
+  - org.xerial:sqlite-jdbc:3.55.0.0
+  - com.mysql:mysql-connector-j:26.10.0
+  - org.mariadb.jdbc:mariadb-java-client:4.0.0
+  - org.postgresql:postgresql:42.7.15
+  - com.clickhouse:clickhouse-jdbc:0.11.3
 
 commands:
   kzdaily:
