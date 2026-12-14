@@ -1,0 +1,158 @@
+# KzDailyRewards - Multi-day Streak & Referral Rewards Configuration
+#
+# Placeholders supported in commands, messages, and broadcasts:
+#   {player}              - Player's username
+#   {uuid}                - Player's UUID
+#   {streak}              - Player's current streak count
+#   {day}                 - Streak milestone day number
+#   {referrals}           - Qualified referral count
+#   {reward}              - Reward display name
+#   {multiplier}          - Effective guild multiplier (e.g. 1.50)
+#   {multiplier_percent}  - Effective guild multiplier percentage (e.g. 150%)
+#   {guild_bonus_percent} - Extra guild bonus percentage (e.g. 50%)
+#   {guild_id}            - Unique BMCGuilds guild_id (0 if none)
+#   {guild_name}          - Guild display name ("None" if none)
+#   {guild_size}          - Total guild member count
+#   {guild_online}        - Online guild member count
+#   {guild_role}          - Player's guild role (OWNER, OFFICER, MEMBER, NONE)
+#   {bonus_rolls}         - Number of extra chance rolls triggered on this reward
+#
+# Scaled numeric tokens inside commands:
+#   {scaled:N}            - round(N * multiplier)
+#   {scaled_floor:N}      - floor(N * multiplier)
+#   {scaled_ceil:N}       - ceil(N * multiplier)
+
+guild-multipliers:
+  enabled: true
+  # Only ACTIVE guilds receive multipliers (PENDING_REVIEW, SUSPENDED, DISBANDED are excluded).
+  require-active-status: true
+  # Set true to block multipliers while a guild has DUE unpaid taxes.
+  require-tax-not-due: false
+  # Minimum hours a player must remain in the guild before receiving the multiplier (0 = instant).
+  min-membership-hours: 0
+  # Hard upper cap on total multiplier.
+  max-multiplier: 3.0
+
+  # Highest tier <= current guild member count applies.
+  size-tiers:
+    "5": 1.25
+    "10": 1.50
+    "20": 2.00
+    "26": 2.50
+
+  # Additive multiplier bonus by BMCGuilds role.
+  role-bonus:
+    OWNER: 0.15
+    OFFICER: 0.10
+    MEMBER: 0.0
+
+  # Additive multiplier per OTHER currently online guildmate, capped at online-member-bonus-cap.
+  online-member-bonus: 0.02
+  online-member-bonus-cap: 0.25
+
+  # Chance system for indivisible rewards (like crate keys):
+  #   bonus = (multiplier - 1.0) * bonus-chance-multiplier
+  #   floor(bonus) guaranteed extra runs + remainder probability of +1 extra run of 'bonus-commands'.
+  # Example: at 1.50x -> 0 guaranteed + 50% chance for +1 run; at 2.25x -> 1 guaranteed + 25% chance.
+  chance-system:
+    enabled: true
+    notify-bonus: true
+    bonus-message: "&d&lGuild Bonus ({multiplier}x)! &7Your guild (&e{guild_name}&7) triggered &e+{bonus_rolls} &7bonus reward roll(s)!"
+
+streak-rewards:
+  # Reset streak to 0 once a player reaches the cycle target.
+  reset-after-cycle: true
+  # 0 uses the highest configured day under 'days' (e.g., 30).
+  cycle-days: 0
+
+  days:
+    "1":
+      name: "Day 1 Starter"
+      commands:
+        - "give {player} bread {scaled:4}"
+      bonus-commands:
+        - "give {player} bread 2"
+      apply-guild-multiplier: true
+      bonus-chance-multiplier: 1.0
+      message: "&a&lDay 1 Reward! &7Thanks for playing today!"
+      require-online: true
+      count-as-seasonal-key: false
+    "3":
+      name: "3-Day Streak"
+      commands:
+        - "give {player} diamond {scaled:2}"
+      bonus-commands:
+        - "give {player} diamond 1"
+      apply-guild-multiplier: true
+      bonus-chance-multiplier: 1.0
+      message: "&b&l3-Day Streak! &7You received &b{scaled:2} Diamonds&7!"
+      require-online: true
+      count-as-seasonal-key: false
+    "7":
+      name: "Weekly Streak"
+      commands:
+        - "give {player} emerald {scaled:4}"
+      bonus-commands:
+        - "give {player} emerald 2"
+      apply-guild-multiplier: true
+      bonus-chance-multiplier: 1.0
+      message: "&e&l7-Day Streak! &7You received &a{scaled:4} Emeralds&7!"
+      require-online: true
+      count-as-seasonal-key: false
+    "14":
+      name: "Two-Week Streak"
+      commands:
+        - "give {player} golden_apple {scaled:2}"
+      bonus-commands:
+        - "give {player} golden_apple 1"
+      apply-guild-multiplier: true
+      bonus-chance-multiplier: 1.0
+      message: "&6&l14-Day Streak! &7You received &6{scaled:2} Golden Apples&7!"
+      require-online: true
+      count-as-seasonal-key: false
+    "30":
+      name: "Monthly Seasonal Key"
+      commands:
+        - "pcrates giveKey seasonal {player} 1"
+      bonus-commands:
+        - "pcrates giveKey seasonal {player} 1"
+      apply-guild-multiplier: true
+      bonus-chance-multiplier: 1.0
+      message: "&6&lStreak Reward! &7You've received &e1 Seasonal Key &7for completing your 30-day streak!"
+      broadcast: ""
+      require-online: false
+      count-as-seasonal-key: true
+
+referral-rewards:
+  milestones:
+    "1":
+      name: "First Referral"
+      commands:
+        - "give {player} diamond 2"
+      bonus-commands: []
+      apply-guild-multiplier: false
+      bonus-chance-multiplier: 0.0
+      message: "&a&lReferral Milestone! &7You received &b2 Diamonds &7for your first qualified referral!"
+      require-online: true
+      count-as-seasonal-key: false
+    "5":
+      name: "5 Qualified Referrals"
+      commands:
+        - "give {player} diamond_block 1"
+      bonus-commands: []
+      apply-guild-multiplier: false
+      bonus-chance-multiplier: 0.0
+      message: "&a&lReferral Milestone! &7You reached &b5 &7qualified referrals!"
+      require-online: true
+      count-as-seasonal-key: false
+    "10":
+      name: "Referral Seasonal Key"
+      commands:
+        - "pcrates giveKey seasonal {player} 1"
+      bonus-commands: []
+      apply-guild-multiplier: false
+      bonus-chance-multiplier: 0.0
+      message: "&a&lReferral Reward! &7You've received a Seasonal Key for reaching 10 qualified referrals!"
+      broadcast: ""
+      require-online: false
+      count-as-seasonal-key: true
