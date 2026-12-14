@@ -151,6 +151,12 @@ public final class YamlDailyRewardsStorage implements DailyRewardsBackend {
                         section.getInt("streak-seasonal-keys", 0),
                         section.getInt("referral-seasonal-keys", 0)
                 );
+                record.loadTotals(
+                        section.getInt("total-qualified-days", 0),
+                        section.getInt("completed-streak-cycles", 0),
+                        section.getInt("total-streak-rewards", 0),
+                        section.getInt("total-referral-rewards", 0)
+                );
 
                 Set<Integer> claimedStreak = new TreeSet<>(section.getIntegerList("claimed-streak-milestones"));
                 if (!claimedStreak.isEmpty()) {
@@ -222,6 +228,10 @@ public final class YamlDailyRewardsStorage implements DailyRewardsBackend {
                         new TreeSet<>(gSec.getIntegerList("claimed-streak-milestones")),
                         new TreeSet<>(gSec.getIntegerList("claimed-size-milestones"))
                 );
+                gRecord.loadTotals(
+                        gSec.getInt("total-qualified-days", 0),
+                        gSec.getInt("completed-streak-cycles", 0)
+                );
             }
         }
     }
@@ -265,6 +275,10 @@ public final class YamlDailyRewardsStorage implements DailyRewardsBackend {
 
             yaml.set(path + ".current-streak", p.currentStreak());
             yaml.set(path + ".longest-streak", p.longestStreak());
+            yaml.set(path + ".total-qualified-days", p.totalQualifiedDays());
+            yaml.set(path + ".completed-streak-cycles", p.completedStreakCycles());
+            yaml.set(path + ".total-streak-rewards", p.totalStreakRewardsClaimed());
+            yaml.set(path + ".total-referral-rewards", p.totalReferralRewardsClaimed());
             yaml.set(path + ".last-processed-date", dateString(p.lastProcessedDate()));
             yaml.set(path + ".last-qualified-date", dateString(p.lastQualifiedDate()));
             yaml.set(path + ".pending-reward-id", p.pendingRewardId());
@@ -294,6 +308,8 @@ public final class YamlDailyRewardsStorage implements DailyRewardsBackend {
             yaml.set(gPath + ".name", g.name());
             yaml.set(gPath + ".current-streak", g.currentStreak());
             yaml.set(gPath + ".longest-streak", g.longestStreak());
+            yaml.set(gPath + ".total-qualified-days", g.totalQualifiedDays());
+            yaml.set(gPath + ".completed-streak-cycles", g.completedStreakCycles());
             yaml.set(gPath + ".last-processed-date", dateString(g.lastProcessedDate()));
             yaml.set(gPath + ".last-qualified-date", dateString(g.lastQualifiedDate()));
             yaml.set(gPath + ".last-qualified-members", g.lastQualifiedMembers());

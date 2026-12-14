@@ -13,6 +13,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
@@ -41,27 +42,58 @@ public final class ReferralMilestoneListener implements Listener {
     public void onReferralSuccess(ReferralSuccessEvent event) {
         RewardConfig rewardConfig = rewardConfigSupplier.get();
         int totalReferrals = event.getTotalReferrals();
+        int cycleReferrals = rewardConfig.getCycleReferrals();
+        boolean resetAfterCycle = rewardConfig.isReferralResetAfterCycle();
+        int cycleProgress = rewardConfig.getEffectiveReferralEventProgress(totalReferrals);
+        int cycleIndex = resetAfterCycle && cycleReferrals > 0
+                ? (Math.max(0, totalReferrals - 1) / cycleReferrals)
+                : 0;
         UUID inviterUuid = event.getInviterUuid();
 
         PlayerRecord record = store.getOrCreate(inviterUuid, "Unknown");
         List<RewardDefinition> unlocked = new ArrayList<>();
+        Set<Integer> previousClaimedSnapshot;
+        boolean resetTriggered = false;
         String cachedName;
 
         synchronized (record) {
+            previousClaimedSnapshot = record.getClaimedReferralMilestones();
+
+            // Clear legacy cycle claims cleanly when wrapping past the previous cycle target.
+            if (resetAfterCycle
+                    && totalReferrals > cycleReferrals
+                    && cycleProgress < cycleReferrals
+                    && record.hasClaimedReferralMilestone(cycleReferrals)) {
+                record.clearClaimedReferralMilestones();
+            }
+
             for (RewardDefinition def : rewardConfig.getReferralRewards().values()) {
-                if (totalReferrals >= def.milestone()
+                if (cycleProgress >= def.milestone()
                         && !record.hasClaimedReferralMilestone(def.milestone())) {
                     record.markReferralMilestoneClaimed(def.milestone());
+                    record.incrementTotalReferralRewardsClaimed();
                     unlocked.add(def);
                 }
             }
 
-            if (unlocked.isEmpty()) {
+            if (resetAfterCycle && cycleReferrals > 0 && cycleProgress >= cycleReferrals) {
+                record.clearClaimedReferralMilestones();
+                resetTriggered = true;
+            }
+
+            if (unlocked.isEmpty() && !resetTriggered) {
                 return;
             }
 
-            record.setReferralMilestoneClaimed(true);
+            if (!unlocked.isEmpty()) {
+                record.setReferralMilestoneClaimed(true);
+            }
             cachedName = record.getName();
+        }
+
+        if (unlocked.isEmpty()) {
+            store.saveAsync();
+            return;
         }
 
         Player onlineInviter = plugin.getServer().getPlayer(inviterUuid);
@@ -69,7 +101,7 @@ public final class ReferralMilestoneListener implements Listener {
 
         plugin.getServer().getAsyncScheduler().runNow(plugin, asyncTask -> {
             if (!plugin.isEnabled()) {
-                rollbackClaims(record, unlocked);
+                rollbackClaims(record, previousClaimedSnapshot, unlocked.size());
                 return;
             }
 
@@ -87,7 +119,7 @@ public final class ReferralMilestoneListener implements Listener {
             record.setName(playerName);
 
             if (!store.save()) {
-                rollbackClaims(record, unlocked);
+                rollbackClaims(record, previousClaimedSnapshot, unlocked.size());
                 plugin.getLogger().severe(
                         "Could not save referral milestone claim(s) for " + playerName + "."
                 );
@@ -101,18 +133,30 @@ public final class ReferralMilestoneListener implements Listener {
 
             boolean anyChanged = false;
             for (RewardDefinition def : unlocked) {
-                List<String> commands = def.renderCommands(inviterUuid, playerName, totalReferrals, true);
+                List<String> commands = renderReferralTexts(
+                        def.renderCommands(inviterUuid, playerName, cycleProgress, true),
+                        cycleProgress,
+                        totalReferrals
+                );
                 if (commands.isEmpty()) {
                     continue;
                 }
 
-                String message = def.renderMessage(inviterUuid, playerName, totalReferrals, true, fallbackMsg);
-                String broadcast = def.renderBroadcast(inviterUuid, playerName, totalReferrals, true);
+                String message = renderReferralText(
+                        def.renderMessage(inviterUuid, playerName, cycleProgress, true, fallbackMsg),
+                        cycleProgress,
+                        totalReferrals
+                );
+                String broadcast = renderReferralText(
+                        def.renderBroadcast(inviterUuid, playerName, cycleProgress, true),
+                        cycleProgress,
+                        totalReferrals
+                );
 
                 Player currentOnline = plugin.getServer().getPlayer(inviterUuid);
                 if (def.requireOnline() && (currentOnline == null || !currentOnline.isOnline())) {
                     record.addQueuedReward(new QueuedReward(
-                            inviterUuid + ":ref:" + def.milestone(),
+                            inviterUuid + ":ref:c" + cycleIndex + ":" + def.milestone(),
                             "referral",
                             def.milestone(),
                             def.name(),
@@ -163,14 +207,37 @@ public final class ReferralMilestoneListener implements Listener {
         });
     }
 
-    private void rollbackClaims(PlayerRecord record, List<RewardDefinition> unlocked) {
+    private static List<String> renderReferralTexts(List<String> templates, int cycleProgress, int totalReferrals) {
+        List<String> out = new ArrayList<>(templates.size());
+        for (String t : templates) {
+            out.add(renderReferralText(t, cycleProgress, totalReferrals));
+        }
+        return out;
+    }
+
+    private static String renderReferralText(String text, int cycleProgress, int totalReferrals) {
+        if (text == null || text.isBlank()) {
+            return "";
+        }
+        return text
+                .replace("{referral_cycle}", Integer.toString(cycleProgress))
+                .replace("{referral_total}", Integer.toString(totalReferrals));
+    }
+
+    private void rollbackClaims(PlayerRecord record, Set<Integer> previousClaimedSnapshot, int decrementCount) {
         synchronized (record) {
-            for (RewardDefinition def : unlocked) {
-                record.unmarkReferralMilestoneClaimed(def.milestone());
-            }
-            if (record.getClaimedReferralMilestones().isEmpty()) {
+            record.loadClaimedReferralMilestones(previousClaimedSnapshot);
+            int revertedTotal = Math.max(0, record.getTotalReferralRewardsClaimed() - decrementCount);
+            record.loadTotals(
+                    record.getTotalQualifiedDays(),
+                    record.getCompletedStreakCycles(),
+                    record.getTotalStreakRewardsClaimed(),
+                    revertedTotal
+            );
+            if (previousClaimedSnapshot.isEmpty() && revertedTotal == 0) {
                 record.setReferralMilestoneClaimed(false);
             }
+            record.markDirty();
         }
     }
 }

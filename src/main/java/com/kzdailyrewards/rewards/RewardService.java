@@ -109,8 +109,10 @@ public final class RewardService {
 
             commands = combineCommands(baseCmds, extraCmds);
             if (commands.isEmpty()) {
+                record.incrementTotalStreakRewardsClaimed();
                 record.markStreakMilestoneClaimed(reward.milestone());
                 if (resetAfterCycle && currentStreak >= cycleDays) {
+                    record.incrementCompletedStreakCycles();
                     record.setCurrentStreak(0);
                     record.clearClaimedStreakMilestones();
                 }
@@ -141,8 +143,10 @@ public final class RewardService {
                         reward.countAsSeasonalKey(),
                         System.currentTimeMillis()
                 ));
+                record.incrementTotalStreakRewardsClaimed();
                 record.markStreakMilestoneClaimed(reward.milestone());
                 if (resetAfterCycle && currentStreak >= cycleDays) {
+                    record.incrementCompletedStreakCycles();
                     record.setCurrentStreak(0);
                     record.clearClaimedStreakMilestones();
                 }
@@ -184,11 +188,13 @@ public final class RewardService {
         broadcastMessage(renderedBroadcast);
 
         synchronized (record) {
+            record.incrementTotalStreakRewardsClaimed();
             if (reward.countAsSeasonalKey()) {
                 record.setStreakSeasonalKeys(record.getStreakSeasonalKeys() + 1);
             }
             record.markStreakMilestoneClaimed(reward.milestone());
             if (resetAfterCycle && record.getCurrentStreak() >= cycleDays) {
+                record.incrementCompletedStreakCycles();
                 record.setCurrentStreak(0);
                 record.clearClaimedStreakMilestones();
             }

@@ -154,6 +154,12 @@ public final class MongoDailyRewardsStorage implements DailyRewardsBackend {
                     doc.getInteger("streak_seasonal_keys", 0),
                     doc.getInteger("referral_seasonal_keys", 0)
             );
+            record.loadTotals(
+                    doc.getInteger("total_qualified_days", 0),
+                    doc.getInteger("completed_streak_cycles", 0),
+                    doc.getInteger("total_streak_rewards", 0),
+                    doc.getInteger("total_referral_rewards", 0)
+            );
 
             List<Integer> streakMilestones = doc.getList("claimed_streak_milestones", Integer.class);
             if (streakMilestones != null) {
@@ -211,6 +217,10 @@ public final class MongoDailyRewardsStorage implements DailyRewardsBackend {
                     gDoc.getInteger("total_rewards_granted", 0),
                     streakMilestones == null ? Set.of() : new TreeSet<>(streakMilestones),
                     sizeMilestones == null ? Set.of() : new TreeSet<>(sizeMilestones)
+            );
+            gRecord.loadTotals(
+                    gDoc.getInteger("total_qualified_days", 0),
+                    gDoc.getInteger("completed_streak_cycles", 0)
             );
             state.getGuilds().put(guildId, gRecord);
         }
@@ -279,6 +289,10 @@ public final class MongoDailyRewardsStorage implements DailyRewardsBackend {
                     .append("qualification_notifications", notifications)
                     .append("current_streak", s.currentStreak())
                     .append("longest_streak", s.longestStreak())
+                    .append("total_qualified_days", s.totalQualifiedDays())
+                    .append("completed_streak_cycles", s.completedStreakCycles())
+                    .append("total_streak_rewards", s.totalStreakRewardsClaimed())
+                    .append("total_referral_rewards", s.totalReferralRewardsClaimed())
                     .append("last_processed_date", dateString(s.lastProcessedDate()))
                     .append("last_qualified_date", dateString(s.lastQualifiedDate()))
                     .append("pending_reward_id", s.pendingRewardId())
@@ -316,6 +330,8 @@ public final class MongoDailyRewardsStorage implements DailyRewardsBackend {
                     .append("name", s.name() == null || s.name().isBlank() ? ("Guild#" + s.guildId()) : s.name())
                     .append("current_streak", s.currentStreak())
                     .append("longest_streak", s.longestStreak())
+                    .append("total_qualified_days", s.totalQualifiedDays())
+                    .append("completed_streak_cycles", s.completedStreakCycles())
                     .append("last_processed_date", dateString(s.lastProcessedDate()))
                     .append("last_qualified_date", dateString(s.lastQualifiedDate()))
                     .append("last_qualified_members", s.lastQualifiedMembers())

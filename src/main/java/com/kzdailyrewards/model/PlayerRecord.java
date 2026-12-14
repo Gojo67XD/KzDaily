@@ -19,6 +19,10 @@ public final class PlayerRecord {
 
     private int currentStreak;
     private int longestStreak;
+    private int totalQualifiedDays;
+    private int completedStreakCycles;
+    private int totalStreakRewardsClaimed;
+    private int totalReferralRewardsClaimed;
     private LocalDate lastProcessedDate;
     private LocalDate lastQualifiedDate;
     private String pendingRewardId;
@@ -251,6 +255,49 @@ public final class PlayerRecord {
         }
     }
 
+    public synchronized void clearClaimedReferralMilestones() {
+        if (!claimedReferralMilestones.isEmpty()) {
+            claimedReferralMilestones.clear();
+            changeVersion++;
+        }
+    }
+
+    public synchronized int getTotalQualifiedDays() {
+        return totalQualifiedDays;
+    }
+
+    public synchronized void incrementTotalQualifiedDays() {
+        this.totalQualifiedDays++;
+        changeVersion++;
+    }
+
+    public synchronized int getCompletedStreakCycles() {
+        return completedStreakCycles;
+    }
+
+    public synchronized void incrementCompletedStreakCycles() {
+        this.completedStreakCycles++;
+        changeVersion++;
+    }
+
+    public synchronized int getTotalStreakRewardsClaimed() {
+        return totalStreakRewardsClaimed;
+    }
+
+    public synchronized void incrementTotalStreakRewardsClaimed() {
+        this.totalStreakRewardsClaimed++;
+        changeVersion++;
+    }
+
+    public synchronized int getTotalReferralRewardsClaimed() {
+        return totalReferralRewardsClaimed;
+    }
+
+    public synchronized void incrementTotalReferralRewardsClaimed() {
+        this.totalReferralRewardsClaimed++;
+        changeVersion++;
+    }
+
     public synchronized Set<Integer> getClaimedReferralMilestones() {
         return Set.copyOf(claimedReferralMilestones);
     }
@@ -320,6 +367,18 @@ public final class PlayerRecord {
         this.referralSeasonalKeys = Math.max(0, referralSeasonalKeys);
     }
 
+    public synchronized void loadTotals(
+            int totalQualifiedDays,
+            int completedStreakCycles,
+            int totalStreakRewardsClaimed,
+            int totalReferralRewardsClaimed
+    ) {
+        this.totalQualifiedDays = Math.max(0, totalQualifiedDays);
+        this.completedStreakCycles = Math.max(0, completedStreakCycles);
+        this.totalStreakRewardsClaimed = Math.max(0, totalStreakRewardsClaimed);
+        this.totalReferralRewardsClaimed = Math.max(0, totalReferralRewardsClaimed);
+    }
+
     public synchronized boolean isDirty() {
         return changeVersion != savedVersion;
     }
@@ -340,6 +399,10 @@ public final class PlayerRecord {
                 Set.copyOf(qualificationNotificationsSent),
                 currentStreak,
                 longestStreak,
+                totalQualifiedDays,
+                completedStreakCycles,
+                totalStreakRewardsClaimed,
+                totalReferralRewardsClaimed,
                 lastProcessedDate,
                 lastQualifiedDate,
                 pendingRewardId,
@@ -361,6 +424,10 @@ public final class PlayerRecord {
             Set<LocalDate> qualificationNotifications,
             int currentStreak,
             int longestStreak,
+            int totalQualifiedDays,
+            int completedStreakCycles,
+            int totalStreakRewardsClaimed,
+            int totalReferralRewardsClaimed,
             LocalDate lastProcessedDate,
             LocalDate lastQualifiedDate,
             String pendingRewardId,

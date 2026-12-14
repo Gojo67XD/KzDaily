@@ -13,6 +13,8 @@ public final class GuildRecord {
     private String name = "";
     private int currentStreak;
     private int longestStreak;
+    private int totalQualifiedDays;
+    private int completedStreakCycles;
     private LocalDate lastProcessedDate;
     private LocalDate lastQualifiedDate;
     private int lastQualifiedMembers;
@@ -65,6 +67,24 @@ public final class GuildRecord {
             this.longestStreak = clamped;
             changeVersion++;
         }
+    }
+
+    public synchronized int getTotalQualifiedDays() {
+        return totalQualifiedDays;
+    }
+
+    public synchronized void incrementTotalQualifiedDays() {
+        this.totalQualifiedDays++;
+        changeVersion++;
+    }
+
+    public synchronized int getCompletedStreakCycles() {
+        return completedStreakCycles;
+    }
+
+    public synchronized void incrementCompletedStreakCycles() {
+        this.completedStreakCycles++;
+        changeVersion++;
     }
 
     public synchronized LocalDate getLastProcessedDate() {
@@ -179,6 +199,11 @@ public final class GuildRecord {
         }
     }
 
+    public synchronized void loadTotals(int totalQualifiedDays, int completedStreakCycles) {
+        this.totalQualifiedDays = Math.max(0, totalQualifiedDays);
+        this.completedStreakCycles = Math.max(0, completedStreakCycles);
+    }
+
     public synchronized boolean isDirty() {
         return changeVersion != savedVersion;
     }
@@ -197,6 +222,8 @@ public final class GuildRecord {
                 name,
                 currentStreak,
                 longestStreak,
+                totalQualifiedDays,
+                completedStreakCycles,
                 lastProcessedDate,
                 lastQualifiedDate,
                 lastQualifiedMembers,
@@ -212,6 +239,8 @@ public final class GuildRecord {
             String name,
             int currentStreak,
             int longestStreak,
+            int totalQualifiedDays,
+            int completedStreakCycles,
             LocalDate lastProcessedDate,
             LocalDate lastQualifiedDate,
             int lastQualifiedMembers,

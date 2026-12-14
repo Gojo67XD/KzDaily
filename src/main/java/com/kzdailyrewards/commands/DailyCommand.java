@@ -146,12 +146,16 @@ public final class DailyCommand implements TabExecutor {
         int currentStreak = rewards.getCurrentStreakIncludingToday(uuid);
         int longest = rewards.getLongestStreak(uuid);
         int cycleTarget = rewards.getCycleTarget();
+        int totalDays = rewards.getTotalQualifiedDays(uuid);
+        int completedCycles = rewards.getCompletedStreakCycles(uuid);
+        int totalRewards = rewards.getTotalStreakRewardsClaimed(uuid);
         LocalDate lastQualified = rewards.getLastQualifiedDate(uuid);
 
         sender.sendMessage("§8§m--------------------------------");
         sender.sendMessage("§6§lLogin Streak §8» §f" + target.getName());
-        sender.sendMessage("§7Current streak: §6§l" + currentStreak + " §7days");
-        sender.sendMessage("§7Cycle progress: §e" + currentStreak + "§7/§e" + cycleTarget + " §7days");
+        sender.sendMessage("§7Current cycle streak: §6§l" + currentStreak + "§7/§e" + cycleTarget + " §7days");
+        sender.sendMessage("§7Total qualified days: §a" + totalDays
+                + " §7(cycles: §e" + completedCycles + "§7, rewards claimed: §b" + totalRewards + "§7)");
         sender.sendMessage("§7Longest streak: §f" + longest + " days");
         sender.sendMessage("§7Last qualified: §f" + (lastQualified == null ? "None" : lastQualified));
 
@@ -184,7 +188,11 @@ public final class DailyCommand implements TabExecutor {
                 : plugin.getRewardsManager().getClaimedStreakMilestones(uuid);
 
         sender.sendMessage("§8§m--------------------------------");
-        sender.sendMessage("§b§lKzDailyRewards §7» §fStreak Milestones");
+        sender.sendMessage("§b§lKzDailyRewards §7» §fStreak Milestones §7("
+                + (uuid == null ? "Cycle: " + config.getCycleDays() + "d"
+                        : "Cycle: " + streak + "/" + config.getCycleDays()
+                                + " | Total days: " + plugin.getRewardsManager().getTotalQualifiedDays(uuid))
+                + ")");
         for (RewardDefinition def : config.getStreakRewards().values()) {
             String tag;
             if (uuid == null) {
@@ -201,7 +209,21 @@ public final class DailyCommand implements TabExecutor {
 
         if (!config.getReferralRewards().isEmpty()) {
             sender.sendMessage("");
-            sender.sendMessage("§b§lReferral Milestones");
+            int refTotal = 0;
+            if (uuid != null) {
+                Plugin refPlugin = plugin.getServer().getPluginManager().getPlugin("KibbelsReferals");
+                if (refPlugin instanceof KibbelsReferalsPlugin kibbels && refPlugin.isEnabled()) {
+                    refTotal = Math.max(0, kibbels.getTotalReferrals(uuid));
+                }
+            }
+            sender.sendMessage("§b§lReferral Milestones §7("
+                    + (uuid == null
+                            ? "Cycle: " + config.getCycleReferrals()
+                            : (config.isReferralResetAfterCycle()
+                                    ? "Cycle: " + config.getReferralCycleProgress(refTotal)
+                                            + "/" + config.getCycleReferrals() + " | Total: " + refTotal
+                                    : "Total: " + refTotal))
+                    + ")");
             Set<Integer> claimedRef = uuid == null
                     ? Set.of()
                     : plugin.getRewardsManager().getClaimedReferralMilestones(uuid);
@@ -340,6 +362,10 @@ public final class DailyCommand implements TabExecutor {
         RewardConfig config = plugin.getRewardsManager().getRewardConfig();
         Set<Integer> claimed = plugin.getRewardsManager().getClaimedReferralMilestones(target.getUniqueId());
         RewardDefinition nextRef = config.getNextReferralReward(referrals, claimed);
+        int cycleProgress = config.getReferralCycleProgress(referrals);
+        int cycleTarget = config.getCycleReferrals();
+        int completedCycles = config.getCompletedReferralCycles(referrals);
+        int totalRefRewards = plugin.getRewardsManager().getTotalReferralRewardsClaimed(target.getUniqueId());
 
         String targetName = target.getName();
         if (targetName == null || targetName.isBlank()) {
@@ -349,14 +375,22 @@ public final class DailyCommand implements TabExecutor {
         sender.sendMessage("§8§m--------------------------------");
         sender.sendMessage("§b§lKzDailyRewards §7» §fReferral Progress");
         sender.sendMessage("§7Player: §f" + targetName);
-        if (nextRef != null) {
-            sender.sendMessage("§7Qualified referrals: §b" + referrals + "§7/§b" + nextRef.milestone()
-                    + " §7(§f" + nextRef.name() + "§7)");
-            sender.sendMessage(referrals >= nextRef.milestone()
-                    ? "§aMilestone reached!"
-                    : "§7More referrals needed: §e" + Math.max(0, nextRef.milestone() - referrals));
+        if (config.isReferralResetAfterCycle()) {
+            sender.sendMessage("§7Current cycle: §b" + cycleProgress + "§7/§b" + cycleTarget
+                    + " §7(Total referrals: §e" + referrals
+                    + "§7, cycles: §e" + completedCycles
+                    + "§7, rewards claimed: §a" + totalRefRewards + "§7)");
         } else {
-            sender.sendMessage("§7Qualified referrals: §b" + referrals);
+            sender.sendMessage("§7Total referrals: §b" + referrals
+                    + " §7(rewards claimed: §a" + totalRefRewards + "§7)");
+        }
+        if (nextRef != null) {
+            sender.sendMessage("§7Next milestone: §b" + cycleProgress + "§7/§b" + nextRef.milestone()
+                    + " §7(§f" + nextRef.name() + "§7)");
+            sender.sendMessage(cycleProgress >= nextRef.milestone() && !claimed.contains(nextRef.milestone())
+                    ? "§aMilestone reached!"
+                    : "§7More referrals needed in cycle: §e" + Math.max(0, nextRef.milestone() - cycleProgress));
+        } else {
             sender.sendMessage("§aAll configured referral milestones claimed!");
         }
         sender.sendMessage("§8§m--------------------------------");
@@ -477,7 +511,11 @@ public final class DailyCommand implements TabExecutor {
                 + breakdown.fractionalChancePercent() + "%§7)");
         sender.sendMessage("§7Daily guild goal: §f" + qualifiedToday + "§7/§e" + goal
                 + " §7qualified members today");
-        sender.sendMessage("§7Guild streak: §6" + streak + " §7days (longest: §f" + longest + "§7)");
+        int totalGuildDays = record == null ? 0 : record.getTotalQualifiedDays();
+        int guildCycles = record == null ? 0 : record.getCompletedStreakCycles();
+        sender.sendMessage("§7Guild streak: §6" + streak + " §7days (longest: §f" + longest
+                + "§7, total days: §a" + totalGuildDays
+                + "§7, cycles: §e" + guildCycles + "§7)");
 
         var nextSize = guildCfg.getNextSizeMilestone(
                 guild.memberCount(),

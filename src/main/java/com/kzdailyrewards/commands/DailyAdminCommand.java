@@ -130,8 +130,12 @@ public final class DailyAdminCommand implements TabExecutor {
                 + " §7(AFK: " + (afk ? "§cYes" : "§aNo") + "§7)");
         sender.sendMessage("§7Current session: §f" + formatTime(sessionSeconds));
         sender.sendMessage("§7Streak: §6" + rewards.getCurrentStreakIncludingToday(uuid)
+                + "§7/§e" + rewards.getCycleTarget()
                 + " §7(saved: §f" + rewards.getCurrentStreak(uuid)
                 + "§7, longest: §f" + rewards.getLongestStreak(uuid) + "§7)");
+        sender.sendMessage("§7Lifetime totals: §a" + rewards.getTotalQualifiedDays(uuid) + " qualified days"
+                + " §7| §e" + rewards.getCompletedStreakCycles(uuid) + " cycles"
+                + " §7| §b" + rewards.getTotalRewardsClaimed(uuid) + " rewards");
         sender.sendMessage("§7Seasonal keys: §e" + rewards.getStreakSeasonalKeys(uuid)
                 + " streak§7, §a" + rewards.getReferralSeasonalKeys(uuid) + " referral");
         sender.sendMessage("§7Queued rewards: §f" + rewards.getQueuedRewardCount(uuid));
@@ -485,7 +489,10 @@ public final class DailyAdminCommand implements TabExecutor {
         }
         if (record != null) {
             sender.sendMessage("§7Guild streak: §6" + record.getCurrentStreak()
-                    + " §7(longest: §f" + record.getLongestStreak() + "§7, last qualified: §f"
+                    + " §7(longest: §f" + record.getLongestStreak()
+                    + "§7, total qualified: §a" + record.getTotalQualifiedDays()
+                    + "§7, cycles: §e" + record.getCompletedStreakCycles()
+                    + "§7, last qualified: §f"
                     + (record.getLastQualifiedDate() == null ? "Never" : record.getLastQualifiedDate()) + "§7)");
             sender.sendMessage("§7Claimed size milestones: §f" + record.getClaimedSizeMilestones());
             sender.sendMessage("§7Claimed streak milestones: §f" + record.getClaimedStreakMilestones());

@@ -18,6 +18,8 @@ public final class RewardConfig {
 
     private final boolean resetAfterCycle;
     private final int cycleDays;
+    private final boolean referralResetAfterCycle;
+    private final int cycleReferrals;
     private final NavigableMap<Integer, RewardDefinition> streakRewards;
     private final NavigableMap<Integer, RewardDefinition> referralRewards;
     private final GuildMultiplierSettings guildMultipliers;
@@ -25,12 +27,16 @@ public final class RewardConfig {
     private RewardConfig(
             boolean resetAfterCycle,
             int cycleDays,
+            boolean referralResetAfterCycle,
+            int cycleReferrals,
             NavigableMap<Integer, RewardDefinition> streakRewards,
             NavigableMap<Integer, RewardDefinition> referralRewards,
             GuildMultiplierSettings guildMultipliers
     ) {
         this.resetAfterCycle = resetAfterCycle;
         this.cycleDays = cycleDays;
+        this.referralResetAfterCycle = referralResetAfterCycle;
+        this.cycleReferrals = cycleReferrals;
         this.streakRewards = Collections.unmodifiableNavigableMap(streakRewards);
         this.referralRewards = Collections.unmodifiableNavigableMap(referralRewards);
         this.guildMultipliers = guildMultipliers;
@@ -82,6 +88,9 @@ public final class RewardConfig {
                 ? configuredCycleDays
                 : (streakMap.isEmpty() ? 30 : streakMap.lastKey());
 
+        boolean referralResetAfterCycle = rewardsYaml.getBoolean("referral-rewards.reset-after-cycle", true);
+        int configuredCycleReferrals = Math.max(0, rewardsYaml.getInt("referral-rewards.cycle-referrals", 0));
+
         NavigableMap<Integer, RewardDefinition> referralMap = parseSection(
                 plugin,
                 rewardsYaml.getConfigurationSection("referral-rewards.milestones"),
@@ -112,11 +121,23 @@ public final class RewardConfig {
             ));
         }
 
+        int resolvedCycleReferrals = configuredCycleReferrals > 0
+                ? configuredCycleReferrals
+                : (referralMap.isEmpty() ? 10 : referralMap.lastKey());
+
         GuildMultiplierSettings guildMultipliers = GuildMultiplierSettings.load(
                 rewardsYaml.getConfigurationSection("guild-multipliers")
         );
 
-        return new RewardConfig(resetAfterCycle, resolvedCycleDays, streakMap, referralMap, guildMultipliers);
+        return new RewardConfig(
+                resetAfterCycle,
+                resolvedCycleDays,
+                referralResetAfterCycle,
+                resolvedCycleReferrals,
+                streakMap,
+                referralMap,
+                guildMultipliers
+        );
     }
 
     private static NavigableMap<Integer, RewardDefinition> parseSection(
@@ -201,6 +222,40 @@ public final class RewardConfig {
         return cycleDays;
     }
 
+    public boolean isReferralResetAfterCycle() {
+        return referralResetAfterCycle;
+    }
+
+    public int getCycleReferrals() {
+        return cycleReferrals;
+    }
+
+    public int getReferralCycleProgress(int totalReferrals) {
+        int clamped = Math.max(0, totalReferrals);
+        if (!referralResetAfterCycle || cycleReferrals <= 0) {
+            return clamped;
+        }
+        return clamped % cycleReferrals;
+    }
+
+    public int getEffectiveReferralEventProgress(int totalReferrals) {
+        int clamped = Math.max(0, totalReferrals);
+        if (clamped == 0) {
+            return 0;
+        }
+        if (!referralResetAfterCycle || cycleReferrals <= 0) {
+            return clamped;
+        }
+        return ((clamped - 1) % cycleReferrals) + 1;
+    }
+
+    public int getCompletedReferralCycles(int totalReferrals) {
+        if (!referralResetAfterCycle || cycleReferrals <= 0 || totalReferrals <= 0) {
+            return 0;
+        }
+        return totalReferrals / cycleReferrals;
+    }
+
     public RewardDefinition getStreakReward(int day) {
         return streakRewards.get(day);
     }
@@ -228,11 +283,15 @@ public final class RewardConfig {
     }
 
     public RewardDefinition getNextReferralReward(int currentReferrals, Set<Integer> claimedMilestones) {
+        int progress = getReferralCycleProgress(currentReferrals);
         for (RewardDefinition def : referralRewards.values()) {
-            if (!claimedMilestones.contains(def.milestone())) {
+            if (def.milestone() > progress
+                    || (def.milestone() == progress && !claimedMilestones.contains(def.milestone()))) {
                 return def;
             }
         }
-        return null;
+        return (referralResetAfterCycle && !referralRewards.isEmpty())
+                ? referralRewards.firstEntry().getValue()
+                : null;
     }
 }

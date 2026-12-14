@@ -76,6 +76,7 @@ public final class StreakProcessor {
                 previous = new PlayerSnapshot(record);
 
                 if (qualified) {
+                    record.incrementTotalQualifiedDays();
                     int newStreak = record.getCurrentStreak() + 1;
                     record.setCurrentStreak(newStreak);
                     record.setLastQualifiedDate(date);
@@ -91,6 +92,7 @@ public final class StreakProcessor {
                         shouldAttemptReward = true;
                     } else if (rewardConfig.isResetAfterCycle()
                             && newStreak >= rewardConfig.getCycleDays()) {
+                        record.incrementCompletedStreakCycles();
                         record.setCurrentStreak(0);
                         record.clearClaimedStreakMilestones();
                     }
@@ -169,6 +171,10 @@ public final class StreakProcessor {
     private static final class PlayerSnapshot {
         private final int currentStreak;
         private final int longestStreak;
+        private final int totalQualifiedDays;
+        private final int completedStreakCycles;
+        private final int totalStreakRewardsClaimed;
+        private final int totalReferralRewardsClaimed;
         private final LocalDate lastProcessedDate;
         private final LocalDate lastQualifiedDate;
         private final String pendingRewardId;
@@ -178,6 +184,10 @@ public final class StreakProcessor {
         private PlayerSnapshot(PlayerRecord record) {
             this.currentStreak = record.getCurrentStreak();
             this.longestStreak = record.getLongestStreak();
+            this.totalQualifiedDays = record.getTotalQualifiedDays();
+            this.completedStreakCycles = record.getCompletedStreakCycles();
+            this.totalStreakRewardsClaimed = record.getTotalStreakRewardsClaimed();
+            this.totalReferralRewardsClaimed = record.getTotalReferralRewardsClaimed();
             this.lastProcessedDate = record.getLastProcessedDate();
             this.lastQualifiedDate = record.getLastQualifiedDate();
             this.pendingRewardId = record.getPendingRewardId();
@@ -188,6 +198,7 @@ public final class StreakProcessor {
         private void restore(PlayerRecord record) {
             record.setCurrentStreak(currentStreak);
             record.setLongestStreak(longestStreak);
+            record.loadTotals(totalQualifiedDays, completedStreakCycles, totalStreakRewardsClaimed, totalReferralRewardsClaimed);
             record.setLastProcessedDate(lastProcessedDate);
             record.setLastQualifiedDate(lastQualifiedDate);
             record.setPendingRewardId(pendingRewardId);

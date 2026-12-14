@@ -5,7 +5,9 @@
 #   {uuid}                - Player's UUID
 #   {streak}              - Player's current streak count
 #   {day}                 - Streak milestone day number
-#   {referrals}           - Qualified referral count
+#   {referrals}           - Referral milestone progress within the current cycle
+#   {referral_cycle}      - Referral milestone progress within the current cycle
+#   {referral_total}      - Lifetime total qualified referrals from KibbelsReferals
 #   {reward}              - Reward display name
 #   {multiplier}          - Effective guild multiplier (e.g. 1.50)
 #   {multiplier_percent}  - Effective guild multiplier percentage (e.g. 150%)
@@ -124,6 +126,10 @@ streak-rewards:
       count-as-seasonal-key: true
 
 referral-rewards:
+  # Reset referral milestone progress to 0 upon reaching the highest configured milestone (lifetime total stays intact).
+  reset-after-cycle: true
+  # 0 uses the highest configured milestone under 'milestones' (e.g., 10).
+  cycle-referrals: 0
   milestones:
     "1":
       name: "First Referral"

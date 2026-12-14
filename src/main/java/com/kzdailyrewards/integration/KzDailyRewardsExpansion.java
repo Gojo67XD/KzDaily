@@ -112,6 +112,21 @@ public final class KzDailyRewardsExpansion extends PlaceholderExpansion {
             case "streak" -> Integer.toString(streakIncludingToday);
             case "saved_streak" -> Integer.toString(plugin.getRewardsManager().getCurrentStreak(uuid));
             case "longest_streak" -> Integer.toString(plugin.getRewardsManager().getLongestStreak(uuid));
+            case "total_qualified_days" -> Integer.toString(plugin.getRewardsManager().getTotalQualifiedDays(uuid));
+            case "completed_cycles", "streak_cycles" -> Integer.toString(plugin.getRewardsManager().getCompletedStreakCycles(uuid));
+            case "total_streak_rewards" -> Integer.toString(plugin.getRewardsManager().getTotalStreakRewardsClaimed(uuid));
+            case "total_referral_rewards" -> Integer.toString(plugin.getRewardsManager().getTotalReferralRewardsClaimed(uuid));
+            case "total_rewards_claimed" -> Integer.toString(plugin.getRewardsManager().getTotalRewardsClaimed(uuid));
+            case "referral_cycle_progress" -> {
+                int totalRefs = fetchReferralCount(uuid);
+                yield Integer.toString(plugin.getRewardsManager().getRewardConfig().getReferralCycleProgress(totalRefs));
+            }
+            case "referral_cycle_target" -> Integer.toString(plugin.getRewardsManager().getReferralCycleTarget());
+            case "referral_total" -> Integer.toString(fetchReferralCount(uuid));
+            case "referral_cycles" -> {
+                int totalRefs = fetchReferralCount(uuid);
+                yield Integer.toString(plugin.getRewardsManager().getRewardConfig().getCompletedReferralCycles(totalRefs));
+            }
             case "last_qualified_date" -> {
                 LocalDate last = plugin.getRewardsManager().getLastQualifiedDate(uuid);
                 yield last == null ? "Never" : last.toString();
@@ -156,11 +171,20 @@ public final class KzDailyRewardsExpansion extends PlaceholderExpansion {
             case "guild_id", "guild_name", "guild_status", "guild_role",
                  "guild_size", "guild_online", "guild_multiplier", "guild_multiplier_percent",
                  "guild_bonus_percent", "guild_bonus_chance", "guild_streak",
-                 "guild_longest_streak", "guild_daily_qualified", "guild_daily_goal",
+                 "guild_longest_streak", "guild_total_qualified_days", "guild_completed_cycles",
+                 "guild_daily_qualified", "guild_daily_goal",
                  "guild_daily_qualified_status", "guild_next_streak_day",
                  "guild_next_size_milestone" -> resolveGuildPlaceholder(uuid, key);
             default -> null;
         };
+    }
+
+    private int fetchReferralCount(UUID uuid) {
+        var refPlugin = plugin.getServer().getPluginManager().getPlugin("KibbelsReferals");
+        if (refPlugin instanceof com.kibbelsreferals.KibbelsReferalsPlugin kibbels && refPlugin.isEnabled()) {
+            return Math.max(0, kibbels.getTotalReferrals(uuid));
+        }
+        return 0;
     }
 
     private String resolveGuildPlaceholder(UUID uuid, String key) {
@@ -178,6 +202,7 @@ public final class KzDailyRewardsExpansion extends PlaceholderExpansion {
             return switch (key) {
                 case "guild_id", "guild_size", "guild_online", "guild_bonus_percent",
                      "guild_bonus_chance", "guild_streak", "guild_longest_streak",
+                     "guild_total_qualified_days", "guild_completed_cycles",
                      "guild_daily_qualified", "guild_daily_goal", "guild_next_streak_day",
                      "guild_next_size_milestone" -> "0";
                 case "guild_multiplier" -> "1.00";
@@ -215,6 +240,8 @@ public final class KzDailyRewardsExpansion extends PlaceholderExpansion {
             case "guild_bonus_chance" -> Integer.toString(breakdown.fractionalChancePercent());
             case "guild_streak" -> Integer.toString(guildStreak);
             case "guild_longest_streak" -> Integer.toString(guildLongest);
+            case "guild_total_qualified_days" -> Integer.toString(record == null ? 0 : record.getTotalQualifiedDays());
+            case "guild_completed_cycles" -> Integer.toString(record == null ? 0 : record.getCompletedStreakCycles());
             case "guild_daily_qualified" -> Integer.toString(qualifiedToday);
             case "guild_daily_goal" -> Integer.toString(goal);
             case "guild_daily_qualified_status" -> dailyQualified ? "Qualified" : "Not Qualified";

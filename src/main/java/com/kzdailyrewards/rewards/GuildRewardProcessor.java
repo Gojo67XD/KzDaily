@@ -121,6 +121,7 @@ public final class GuildRewardProcessor {
                 record.setName(guild.name());
                 record.setLastQualifiedMembers(qualifiedMembers.size());
                 if (goalMet) {
+                    record.incrementTotalQualifiedDays();
                     newStreak = record.getCurrentStreak() + 1;
                     record.setCurrentStreak(newStreak);
                     record.setLastQualifiedDate(date);
@@ -182,6 +183,7 @@ public final class GuildRewardProcessor {
 
             if (guildConfig.isResetAfterCycle() && newStreak >= guildConfig.getCycleDays()) {
                 synchronized (record) {
+                    record.incrementCompletedStreakCycles();
                     record.setCurrentStreak(0);
                     record.clearClaimedStreakMilestones();
                 }

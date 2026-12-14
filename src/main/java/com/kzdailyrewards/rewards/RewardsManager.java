@@ -339,6 +339,10 @@ public final class RewardsManager {
         return rewardConfig.getCycleDays();
     }
 
+    public int getReferralCycleTarget() {
+        return rewardConfig.getCycleReferrals();
+    }
+
     public int getCurrentStreak(UUID uuid) {
         PlayerRecord record = state.getPlayers().get(uuid);
         return record == null ? 0 : record.getCurrentStreak();
@@ -347,6 +351,35 @@ public final class RewardsManager {
     public int getLongestStreak(UUID uuid) {
         PlayerRecord record = state.getPlayers().get(uuid);
         return record == null ? 0 : record.getLongestStreak();
+    }
+
+    public int getTotalQualifiedDays(UUID uuid) {
+        PlayerRecord record = state.getPlayers().get(uuid);
+        if (record == null) {
+            return 0;
+        }
+        int base = record.getTotalQualifiedDays();
+        return getCurrentStreakIncludingToday(uuid) > record.getCurrentStreak() ? base + 1 : base;
+    }
+
+    public int getCompletedStreakCycles(UUID uuid) {
+        PlayerRecord record = state.getPlayers().get(uuid);
+        return record == null ? 0 : record.getCompletedStreakCycles();
+    }
+
+    public int getTotalStreakRewardsClaimed(UUID uuid) {
+        PlayerRecord record = state.getPlayers().get(uuid);
+        return record == null ? 0 : record.getTotalStreakRewardsClaimed();
+    }
+
+    public int getTotalReferralRewardsClaimed(UUID uuid) {
+        PlayerRecord record = state.getPlayers().get(uuid);
+        return record == null ? 0 : record.getTotalReferralRewardsClaimed();
+    }
+
+    public int getTotalRewardsClaimed(UUID uuid) {
+        PlayerRecord record = state.getPlayers().get(uuid);
+        return record == null ? 0 : (record.getTotalStreakRewardsClaimed() + record.getTotalReferralRewardsClaimed());
     }
 
     public int getStreakSeasonalKeys(UUID uuid) {
