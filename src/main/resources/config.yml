@@ -11,3 +11,38 @@ notifications:
   daily-qualification:
     enabled: true
     message: "&a&lDaily Qualification! &7You've completed today's playtime requirement."
+
+# Supported database types: sqlite, mysql, mariadb, postgresql, clickhouse, mongodb, yaml
+database:
+  active-db: sqlite
+  table-prefix: "kzdaily_"
+  sqlite:
+    file: "kzdaily.db"
+  sql:
+    host: "127.0.0.1"
+    port: 3306
+    database: "kzplugins"
+    username: "root"
+    password: ""
+    use-ssl: false
+    pool-size: 8
+    connection-timeout-ms: 10000
+    properties: {}
+  clickhouse:
+    host: "127.0.0.1"
+    port: 8123
+    database: "kzplugins"
+    username: "default"
+    password: ""
+    use-ssl: false
+    pool-size: 4
+    connection-timeout-ms: 10000
+  mongodb:
+    uri: ""
+    host: "127.0.0.1"
+    port: 27017
+    database: "kzplugins"
+    username: ""
+    password: ""
+    auth-source: "admin"
+    collection-prefix: "kzdaily_"

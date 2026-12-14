@@ -20,7 +20,11 @@ public final class KzDailyPlugin extends JavaPlugin {
         saveDefaultConfig();
 
         dataStore = new DailyDataStore(this);
-        dataStore.load();
+        if (!dataStore.load()) {
+            getLogger().severe("Failed to initialize KzDaily storage. Disabling plugin.");
+            getServer().getPluginManager().disablePlugin(this);
+            return;
+        }
 
         tracker = new PlayerSessionTracker(this, dataStore);
         api = new KzDailyAPI(this);
@@ -87,6 +91,7 @@ getCommand("kzdaily").setTabCompleter(dailyCommand);
         // Persist the final data.
         if (dataStore != null) {
             dataStore.save();
+            dataStore.close();
         }
 
         getLogger().info("KzDaily tracking engine disabled.");

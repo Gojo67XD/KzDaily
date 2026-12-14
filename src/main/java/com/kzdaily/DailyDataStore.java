@@ -1,130 +1,143 @@
-
 package com.kzdaily;
 
-import org.bukkit.configuration.ConfigurationSection;
-import org.bukkit.configuration.file.YamlConfiguration;
+import com.kzdaily.storage.DailyStorageBackend;
+import com.kzdaily.storage.MongoDailyStorage;
+import com.kzdaily.storage.SqlDailyStorage;
+import com.kzdaily.storage.StorageType;
+import com.kzdaily.storage.YamlDailyStorage;
 
 import java.io.File;
-import java.io.IOException;
 import java.time.LocalDate;
 import java.util.Map;
-import java.util.UUID;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.logging.Level;
 
 public final class DailyDataStore {
 
     private final KzDailyPlugin plugin;
-    private final File dataFile;
+    private final File legacyYamlFile;
+    private final ReentrantLock ioLock = new ReentrantLock();
+    private final AtomicBoolean saveDirty = new AtomicBoolean(false);
+    private final AtomicBoolean saveRunning = new AtomicBoolean(false);
 
     private final Map<UUID, PlayerDailyData> players =
             new ConcurrentHashMap<>();
 
+    private DailyStorageBackend backend;
+    private StorageType storageType;
+
     public DailyDataStore(KzDailyPlugin plugin) {
         this.plugin = plugin;
-        this.dataFile = new File(plugin.getDataFolder(), "data.yml");
+        this.legacyYamlFile = new File(plugin.getDataFolder(), "data.yml");
     }
 
-    public void load() {
+    public boolean load() {
+        ioLock.lock();
+        try {
+            return loadInternal();
+        } finally {
+            ioLock.unlock();
+        }
+    }
+
+    private boolean loadInternal() {
         players.clear();
 
-        if (!dataFile.exists()) {
-            plugin.getLogger().info(
-                    "No existing player data found. Starting fresh."
+        String configuredType = plugin.getConfig().getString(
+                "database.active-db",
+                plugin.getConfig().getString(
+                        "active-db",
+                        plugin.getConfig().getString("database.type", "sqlite")
+                )
+        );
+        storageType = StorageType.fromString(configuredType);
+        if (storageType == null) {
+            plugin.getLogger().warning(
+                    "Unknown database type '" + configuredType + "'. Falling back to sqlite."
             );
-            return;
+            storageType = StorageType.SQLITE;
         }
 
-        YamlConfiguration config =
-                YamlConfiguration.loadConfiguration(dataFile);
+        backend = createBackend(storageType);
 
-        ConfigurationSection playerSection =
-                config.getConfigurationSection("players");
-
-        if (playerSection == null) {
-            return;
+        try {
+            backend.init();
+            backend.loadAll(players);
+        } catch (Exception exception) {
+            plugin.getLogger().log(
+                    Level.SEVERE,
+                    "Could not initialize or load from " + storageType + " storage.",
+                    exception
+            );
+            closeBackend();
+            return false;
         }
 
-        for (String uuidText : playerSection.getKeys(false)) {
-            try {
-                UUID uuid = UUID.fromString(uuidText);
+        if (storageType != StorageType.YAML
+                && players.isEmpty()
+                && legacyYamlFile.exists()) {
+            YamlDailyStorage yaml = new YamlDailyStorage(plugin, legacyYamlFile);
+            yaml.loadAll(players);
 
-                ConfigurationSection section =
-                        playerSection.getConfigurationSection(uuidText);
-
-                if (section == null) {
-                    continue;
+            if (!players.isEmpty()) {
+                for (PlayerDailyData player : players.values()) {
+                    player.markDirty();
                 }
 
-                String name = section.getString("name", "Unknown");
-                PlayerDailyData playerData =
-                        new PlayerDailyData(uuid, name);
-
-                // Load daily eligible seconds.
-                ConfigurationSection days =
-                        section.getConfigurationSection("days");
-
-                if (days != null) {
-                    for (String dateText : days.getKeys(false)) {
-                        try {
-                            LocalDate date = LocalDate.parse(dateText);
-                            long seconds = days.getLong(dateText, 0L);
-
-                            if (seconds >= 0) {
-                                playerData.loadDailySeconds(date, seconds);
-                            }
-
-                        } catch (RuntimeException exception) {
-                            plugin.getLogger().warning(
-                                    "Skipping invalid date '" + dateText
-                                            + "' for player " + uuid
-                            );
-                        }
-                    }
+                try {
+                    backend.save(players.values());
+                    plugin.getLogger().info(
+                            "Migrated " + players.size() + " player(s) from data.yml to "
+                                    + storageType + "."
+                    );
+                } catch (Exception exception) {
+                    plugin.getLogger().log(
+                            Level.SEVERE,
+                            "Failed to migrate data.yml into " + storageType + ".",
+                            exception
+                    );
+                    closeBackend();
+                    return false;
                 }
-
-                // Load dates when qualification notifications were sent.
-                ConfigurationSection notifications =
-                        section.getConfigurationSection(
-                                "qualification-notifications"
-                        );
-
-                if (notifications != null) {
-                    for (String dateText : notifications.getKeys(false)) {
-                        try {
-                            LocalDate date = LocalDate.parse(dateText);
-
-                            playerData.loadQualificationNotification(date);
-
-                        } catch (RuntimeException exception) {
-                            plugin.getLogger().warning(
-                                    "Skipping invalid qualification notification "
-                                            + "date '" + dateText
-                                            + "' for player " + uuid
-                            );
-                        }
-                    }
-                }
-
-                players.put(uuid, playerData);
-
-            } catch (IllegalArgumentException exception) {
-                plugin.getLogger().warning(
-                        "Skipping invalid player UUID: " + uuidText
-                );
             }
         }
 
-        plugin.getLogger().info(
-                "Loaded data for " + players.size() + " player(s)."
-        );
+        if (players.isEmpty()) {
+            plugin.getLogger().info(
+                    "No existing player data found (" + storageType + "). Starting fresh."
+            );
+        } else {
+            plugin.getLogger().info(
+                    "Loaded data for " + players.size() + " player(s) from "
+                            + storageType + "."
+            );
+        }
+
+        return true;
+    }
+
+    private DailyStorageBackend createBackend(StorageType type) {
+        if (type == StorageType.YAML) {
+            return new YamlDailyStorage(plugin, legacyYamlFile);
+        }
+        if (type == StorageType.MONGODB) {
+            return new MongoDailyStorage(plugin);
+        }
+        return new SqlDailyStorage(plugin, type);
     }
 
     public PlayerDailyData getOrCreate(UUID uuid, String playerName) {
         PlayerDailyData playerData = players.computeIfAbsent(
                 uuid,
-                key -> new PlayerDailyData(key, playerName)
+                key -> {
+                    PlayerDailyData created = new PlayerDailyData(key, playerName);
+                    created.markDirty();
+                    return created;
+                }
         );
 
         playerData.setLastKnownName(playerName);
@@ -145,61 +158,71 @@ public final class DailyDataStore {
         return playerData.getSeconds(date);
     }
 
-    public synchronized void save() {
-        YamlConfiguration config = new YamlConfiguration();
-
-        ConfigurationSection playerSection =
-                config.createSection("players");
-
-        for (PlayerDailyData playerData : players.values()) {
-            String uuidText = playerData.getUuid().toString();
-
-            ConfigurationSection section =
-                    playerSection.createSection(uuidText);
-
-            section.set("name", playerData.getLastKnownName());
-
-            // Save daily eligible seconds.
-            ConfigurationSection days =
-                    section.createSection("days");
-
-            for (Map.Entry<LocalDate, Long> entry :
-                    playerData.getDailySecondsSnapshot().entrySet()) {
-
-                days.set(entry.getKey().toString(), entry.getValue());
-            }
-
-            // Save qualification notification dates.
-            ConfigurationSection notifications =
-                    section.createSection(
-                            "qualification-notifications"
-                    );
-
-            for (LocalDate date :
-                    playerData.getQualificationNotificationsSnapshot()) {
-
-                notifications.set(date.toString(), true);
-            }
+    public void saveAsync() {
+        if (!plugin.isEnabled()) {
+            return;
         }
 
-        try {
-            File parent = dataFile.getParentFile();
+        saveDirty.set(true);
 
-            if (parent != null && !parent.exists()
-                    && !parent.mkdirs() && !parent.isDirectory()) {
-                throw new IOException(
-                        "Could not create plugin data directory."
-                );
+        if (!saveRunning.compareAndSet(false, true)) {
+            return;
+        }
+
+        plugin.getServer().getAsyncScheduler().runNow(plugin, task -> {
+            try {
+                while (saveDirty.getAndSet(false) && plugin.isEnabled()) {
+                    save();
+                }
+            } finally {
+                saveRunning.set(false);
+
+                if (saveDirty.get() && plugin.isEnabled()) {
+                    saveAsync();
+                }
             }
+        });
+    }
 
-            config.save(dataFile);
-
-        } catch (IOException exception) {
+    public void save() {
+        ioLock.lock();
+        try {
+            if (backend == null) {
+                return;
+            }
+            backend.save(players.values());
+        } catch (Exception exception) {
             plugin.getLogger().log(
                     Level.SEVERE,
                     "Could not save daily player data.",
                     exception
             );
+        } finally {
+            ioLock.unlock();
+        }
+    }
+
+    public void close() {
+        ioLock.lock();
+        try {
+            closeBackend();
+        } finally {
+            ioLock.unlock();
+        }
+    }
+
+    private void closeBackend() {
+        if (backend != null) {
+            try {
+                backend.close();
+            } catch (RuntimeException exception) {
+                plugin.getLogger().log(
+                        Level.WARNING,
+                        "Error while closing storage backend.",
+                        exception
+                );
+            }
+            backend = null;
         }
     }
 
