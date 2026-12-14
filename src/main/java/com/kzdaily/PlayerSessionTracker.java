@@ -1,10 +1,11 @@
 
 package com.kzdaily;
 
-import org.bukkit.ChatColor;
+import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
-import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 
 import java.time.Instant;
 import java.time.LocalDate;
@@ -22,6 +23,9 @@ public final class PlayerSessionTracker {
     private final JavaPlugin plugin;
     private final DailyDataStore dataStore;
     private final ZoneId zone;
+    private final long requiredDailySeconds;
+    private final boolean qualificationNotificationEnabled;
+    private final String qualificationNotificationMessage;
 
     private final ConcurrentMap<UUID, Session> sessions =
             new ConcurrentHashMap<>();
@@ -30,7 +34,7 @@ public final class PlayerSessionTracker {
         private final Player player;
         private final PlayerDailyData playerData;
         private long lastAccountedSecond;
-        private long lastActivitySecond;
+        private volatile long lastActivitySecond;
         private long totalActiveSeconds;
         private ScheduledTask task;
 
@@ -75,6 +79,20 @@ public final class PlayerSessionTracker {
 
             this.zone = resolved;
         }
+
+        long requiredMinutes = Math.max(
+                1L,
+                plugin.getConfig().getLong("required-daily-minutes", 10L)
+        );
+        this.requiredDailySeconds = requiredMinutes * 60L;
+        this.qualificationNotificationEnabled = plugin.getConfig().getBoolean(
+                "notifications.daily-qualification.enabled",
+                true
+        );
+        this.qualificationNotificationMessage = plugin.getConfig().getString(
+                "notifications.daily-qualification.message",
+                "&a&lDaily Qualification! &7You've completed today's playtime requirement."
+        );
     }
 
     public void startSession(Player player) {
@@ -103,6 +121,10 @@ public final class PlayerSessionTracker {
                 20L,
                 20L
         );
+
+        if (newSession.task == null) {
+            sessions.remove(uuid, newSession);
+        }
     }
 
     public void markActivity(UUID uuid) {
@@ -112,12 +134,17 @@ public final class PlayerSessionTracker {
             return;
         }
 
+        long now = currentSecond();
+        if (session.lastActivitySecond == now) {
+            return;
+        }
+
         synchronized (session) {
             if (sessions.get(uuid) != session) {
                 return;
             }
 
-            long now = currentSecond();
+            now = currentSecond();
 
             // Account using the OLD activity time first.
             // This prevents an AFK interval from being credited
@@ -166,65 +193,34 @@ public final class PlayerSessionTracker {
     }
 
     private void checkQualificationNotification(Session session) {
-        if (!session.player.isOnline()) {
+        if (!qualificationNotificationEnabled
+                || qualificationNotificationMessage == null
+                || qualificationNotificationMessage.isBlank()
+                || !session.player.isOnline()) {
             return;
         }
 
-        // Read the configured daily requirement.
-        long requiredMinutes = Math.max(
-                1L,
-                plugin.getConfig().getLong(
-                        "required-daily-minutes", 10L
-                )
-        );
+        LocalDate today = LocalDate.now(zone);
 
-        long requiredSeconds = requiredMinutes * 60L;
-
-        // Get today's date using the configured timezone.
-        LocalDate today = Instant.now()
-                .atZone(zone)
-                .toLocalDate();
-
-        // Check whether the player has reached today's requirement.
-        long todaySeconds = session.playerData.getSeconds(today);
-
-        if (todaySeconds < requiredSeconds) {
-            return;
-        }
-
-        // Check whether the notification has already been sent today.
         if (session.playerData.hasQualificationNotificationSent(today)) {
             return;
         }
 
-        // Check whether notifications are enabled.
-        if (!plugin.getConfig().getBoolean(
-                "notifications.daily-qualification.enabled", true
-        )) {
+        long todaySeconds = session.playerData.getSeconds(today);
+
+        if (todaySeconds < requiredDailySeconds) {
             return;
         }
 
-        String message = plugin.getConfig().getString(
-                "notifications.daily-qualification.message",
-                "&a&lDaily Qualification! &7You've completed today's playtime requirement."
-        );
-
-        if (message == null || message.isBlank()) {
-            return;
-        }
-
-        // Mark the notification before sending it to prevent duplicates.
         if (!session.playerData.markQualificationNotificationSent(today)) {
             return;
         }
 
-        // Persist the notification date.
-        dataStore.save();
+        dataStore.saveAsync();
 
-        // Send the message on the player's entity scheduler.
-        session.player.sendMessage(
-                ChatColor.translateAlternateColorCodes('&', message)
-        );
+        Component formattedMessage = LegacyComponentSerializer.legacyAmpersand()
+                .deserialize(qualificationNotificationMessage);
+        session.player.sendMessage(formattedMessage);
     }
 
     public void endSession(UUID uuid) {

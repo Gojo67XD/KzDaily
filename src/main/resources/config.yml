@@ -3,6 +3,10 @@
 # "system" uses the JVM's configured timezone.
 # You can also specify an explicit zone, such as "Asia/Karachi".
 timezone: system
+
+# Minimum active (non-AFK) playtime minutes required per day.
+required-daily-minutes: 10
+
 notifications:
   daily-qualification:
     enabled: true
