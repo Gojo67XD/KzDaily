@@ -1,0 +1,191 @@
+# KzDailyRewards - Dedicated Guild Rewards Configuration (rewards_guilds.yml)
+#
+# All guild streaks, daily goals, and size milestones are tracked strictly by unique BMCGuilds guild_id
+# (because multiple guilds may share the same display name).
+#
+# Supported placeholders in commands, messages, and broadcasts:
+#   {player}                - Recipient username (or guild leader username for global-commands)
+#   {uuid}                  - Recipient UUID (or guild leader UUID for global-commands)
+#   {leader}                - Guild owner's username
+#   {leader_uuid}           - Guild owner's UUID
+#   {guild_id}              - Unique numeric BMCGuilds guild_id
+#   {guild_name}            - Guild display name
+#   {guild_size}            - Total guild member count
+#   {guild_online}          - Online guild member count
+#   {guild_role}            - Recipient's guild role (OWNER, OFFICER, MEMBER)
+#   {guild_status}          - Guild status (ACTIVE, SUSPENDED, etc.)
+#   {guild_streak}          - Current guild activity streak
+#   {guild_qualified}       - Number of eligible members who qualified for that day
+#   {guild_goal}            - Effective daily member qualification goal
+#   {milestone}             - Milestone day or member count threshold
+#   {reward}                - Reward display name
+#   {multiplier}            - Effective guild multiplier (e.g. 1.50)
+#   {multiplier_percent}    - Effective guild multiplier percentage (e.g. 150%)
+#   {guild_bonus_percent}   - Extra guild bonus percentage (e.g. 50%)
+#   {bonus_rolls}           - Number of extra chance rolls triggered on this reward
+#   {scaled:N} / {scaled_floor:N} / {scaled_ceil:N} - Numeric amount scaled by {multiplier}
+
+enabled: true
+
+settings:
+  # Only ACTIVE guilds can earn daily goals, streaks, and size milestones.
+  require-active-status: true
+  # Set true to block guild rewards while a guild has DUE unpaid taxes.
+  require-tax-not-due: false
+  # Minimum hours a member must have belonged to the guild to count toward goals and receive rewards (0 = disabled).
+  min-membership-hours: 12
+  # Minimum guild size required to participate in guild rewards.
+  min-guild-size: 2
+  # Who receives member-targeted guild rewards when unlocked:
+  #   QUALIFIED_ONLY - only members who completed today's daily playtime & meet min-membership-hours
+  #   ALL_ELIGIBLE   - all guild members meeting min-membership-hours (offline members are queued)
+  #   ONLINE_ONLY    - only currently online guild members meeting min-membership-hours
+  recipient-mode: ALL_ELIGIBLE
+  # Set true to reuse guild-multipliers from rewards.yml instead of defining a separate block below.
+  use-rewards-yml-multipliers: true
+
+# Optional override multiplier config when settings.use-rewards-yml-multipliers is false:
+guild-multipliers:
+  enabled: true
+  require-active-status: true
+  require-tax-not-due: false
+  min-membership-hours: 12
+  max-multiplier: 3.0
+  size-tiers:
+    "5": 1.25
+    "10": 1.50
+    "20": 2.00
+    "26": 2.50
+  role-bonus:
+    OWNER: 0.15
+    OFFICER: 0.10
+    MEMBER: 0.0
+  online-member-bonus: 0.02
+  online-member-bonus-cap: 0.25
+  chance-system:
+    enabled: true
+    notify-bonus: true
+    bonus-message: "&d&lGuild Bonus ({multiplier}x)! &7Your guild triggered &e+{bonus_rolls} &7bonus roll(s)!"
+
+daily-goal:
+  enabled: true
+  name: "Guild Daily Activity Goal"
+  # Guild completes its daily goal if qualified eligible members >= max(min-qualified-members, ceil(size * min-qualified-percent / 100)).
+  min-qualified-members: 3
+  min-qualified-percent: 0
+  # Runs once when the guild completes the daily goal (optional).
+  global-commands: []
+  # Runs once per recipient (or queued if offline and require-online: true).
+  commands:
+    - "give {player} emerald {scaled:2}"
+  bonus-commands:
+    - "give {player} diamond 1"
+  apply-guild-multiplier: true
+  bonus-chance-multiplier: 1.0
+  require-online: true
+  count-as-seasonal-key: false
+  message: "&a&lGuild Daily Goal! &e{guild_name} &7completed today's activity goal (&f{guild_qualified}/{guild_goal}&7)!"
+  broadcast: ""
+
+guild-streak-rewards:
+  reset-after-cycle: true
+  cycle-days: 0
+  days:
+    "3":
+      name: "3-Day Guild Streak"
+      global-commands: []
+      commands:
+        - "give {player} diamond {scaled:2}"
+      bonus-commands:
+        - "give {player} golden_apple 1"
+      apply-guild-multiplier: true
+      bonus-chance-multiplier: 1.0
+      require-online: false
+      count-as-seasonal-key: false
+      message: "&b&lGuild Streak Day 3! &e{guild_name} &7reached a 3-day guild activity streak!"
+      broadcast: ""
+    "7":
+      name: "7-Day Guild Streak"
+      global-commands: []
+      commands:
+        - "give {player} emerald_block {scaled:1}"
+      bonus-commands:
+        - "pcrates giveKey seasonal {player} 1"
+      apply-guild-multiplier: true
+      bonus-chance-multiplier: 1.0
+      require-online: false
+      count-as-seasonal-key: true
+      message: "&e&lGuild Streak Day 7! &e{guild_name} &7completed a 7-day guild activity streak!"
+      broadcast: "&6&l[Guilds] &e{guild_name} &7completed a &67-Day Guild Activity Streak&7!"
+    "14":
+      name: "14-Day Guild Streak"
+      global-commands: []
+      commands:
+        - "pcrates giveKey seasonal {player} 1"
+      bonus-commands:
+        - "pcrates giveKey seasonal {player} 1"
+      apply-guild-multiplier: true
+      bonus-chance-multiplier: 1.0
+      require-online: false
+      count-as-seasonal-key: true
+      message: "&6&lGuild Streak Day 14! &e{guild_name} &7completed a 14-day guild activity streak!"
+      broadcast: "&6&l[Guilds] &e{guild_name} &7completed a &614-Day Guild Activity Streak&7!"
+
+# One-time milestone rewards per unique guild_id when reaching N members (kick/rejoin cannot re-claim).
+size-milestones:
+  enabled: true
+  # Check interval in seconds while plugin is running (default 300s = 5 minutes).
+  check-interval-seconds: 300
+  tiers:
+    "5":
+      name: "5-Member Guild Milestone"
+      global-commands: []
+      commands:
+        - "give {player} diamond 3"
+      bonus-commands:
+        - "give {player} diamond 1"
+      apply-guild-multiplier: false
+      bonus-chance-multiplier: 1.0
+      require-online: false
+      count-as-seasonal-key: false
+      message: "&a&lGuild Growth! &e{guild_name} &7reached &b5 members&7!"
+      broadcast: ""
+    "10":
+      name: "10-Member Guild Milestone"
+      global-commands: []
+      commands:
+        - "give {player} emerald_block 2"
+      bonus-commands:
+        - "pcrates giveKey seasonal {player} 1"
+      apply-guild-multiplier: false
+      bonus-chance-multiplier: 1.0
+      require-online: false
+      count-as-seasonal-key: true
+      message: "&b&lGuild Growth! &e{guild_name} &7reached &b10 members&7!"
+      broadcast: "&b&l[Guilds] &e{guild_name} &7grew to &b10 members&7!"
+    "20":
+      name: "20-Member Guild Milestone"
+      global-commands: []
+      commands:
+        - "pcrates giveKey seasonal {player} 1"
+      bonus-commands:
+        - "pcrates giveKey seasonal {player} 1"
+      apply-guild-multiplier: false
+      bonus-chance-multiplier: 1.0
+      require-online: false
+      count-as-seasonal-key: true
+      message: "&6&lGuild Growth! &e{guild_name} &7reached &620 members&7!"
+      broadcast: "&6&l[Guilds] &e{guild_name} &7grew to &620 members&7!"
+    "26":
+      name: "26-Member Guild Tier"
+      global-commands: []
+      commands:
+        - "pcrates giveKey seasonal {player} 2"
+      bonus-commands:
+        - "pcrates giveKey seasonal {player} 1"
+      apply-guild-multiplier: false
+      bonus-chance-multiplier: 1.0
+      require-online: false
+      count-as-seasonal-key: true
+      message: "&d&lGuild Max Tier! &e{guild_name} &7reached &d26 members&7!"
+      broadcast: "&d&l[Guilds] &e{guild_name} &7reached &d26 members&7!"
