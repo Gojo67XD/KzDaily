@@ -14,7 +14,9 @@ public final class PlayerDailyData {
     private String lastKnownName;
     private final Map<LocalDate, Long> dailySeconds = new TreeMap<>();
     private final Set<LocalDate> qualificationNotificationsSent =
-        new HashSet<>();
+            new HashSet<>();
+    private long changeVersion;
+    private long savedVersion;
 
     public PlayerDailyData(UUID uuid, String lastKnownName) {
         this.uuid = uuid;
@@ -30,8 +32,9 @@ public final class PlayerDailyData {
     }
 
     public synchronized void setLastKnownName(String name) {
-        if (name != null && !name.isBlank()) {
+        if (name != null && !name.isBlank() && !name.equals(lastKnownName)) {
             lastKnownName = name;
+            changeVersion++;
         }
     }
 
@@ -41,6 +44,7 @@ public final class PlayerDailyData {
         }
 
         dailySeconds.merge(date, seconds, Long::sum);
+        changeVersion++;
     }
 
     public synchronized long getSeconds(LocalDate date) {
@@ -65,31 +69,66 @@ public final class PlayerDailyData {
     }
 
     public synchronized boolean hasQualificationNotificationSent(
-        LocalDate date
-) {
-    return qualificationNotificationsSent.contains(date);
-}
-
-public synchronized boolean markQualificationNotificationSent(
-        LocalDate date
-) {
-    if (date == null) {
-        return false;
+            LocalDate date
+    ) {
+        return qualificationNotificationsSent.contains(date);
     }
 
-    return qualificationNotificationsSent.add(date);
-}
+    public synchronized boolean markQualificationNotificationSent(
+            LocalDate date
+    ) {
+        if (date == null) {
+            return false;
+        }
 
-public synchronized Set<LocalDate>
-getQualificationNotificationsSnapshot() {
-    return Set.copyOf(qualificationNotificationsSent);
-}
-
-public synchronized void loadQualificationNotification(
-        LocalDate date
-) {
-    if (date != null) {
-        qualificationNotificationsSent.add(date);
+        boolean added = qualificationNotificationsSent.add(date);
+        if (added) {
+            changeVersion++;
+        }
+        return added;
     }
-}
+
+    public synchronized Set<LocalDate>
+    getQualificationNotificationsSnapshot() {
+        return Set.copyOf(qualificationNotificationsSent);
+    }
+
+    public synchronized void loadQualificationNotification(
+            LocalDate date
+    ) {
+        if (date != null) {
+            qualificationNotificationsSent.add(date);
+        }
+    }
+
+    public synchronized boolean isDirty() {
+        return changeVersion != savedVersion;
+    }
+
+    public synchronized void markDirty() {
+        changeVersion++;
+    }
+
+    public synchronized void markSaved(long version) {
+        savedVersion = version;
+    }
+
+    public synchronized Snapshot snapshot() {
+        return new Snapshot(
+                uuid,
+                lastKnownName,
+                new TreeMap<>(dailySeconds),
+                Set.copyOf(qualificationNotificationsSent),
+                changeVersion
+        );
+    }
+
+    public record Snapshot(
+            UUID uuid,
+            String lastKnownName,
+            Map<LocalDate, Long> dailySeconds,
+            Set<LocalDate> qualificationNotifications,
+            long version
+    ) {
+    }
 }
