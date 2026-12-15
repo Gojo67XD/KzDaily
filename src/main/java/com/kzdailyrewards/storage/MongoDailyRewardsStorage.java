@@ -4,15 +4,22 @@ import com.kzdailyrewards.model.GuildRecord;
 import com.kzdailyrewards.model.PlayerRecord;
 import com.kzdailyrewards.model.PluginState;
 import com.kzdailyrewards.model.QueuedReward;
+import com.mongodb.MongoWriteException;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoClients;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.Filters;
+import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.model.ReplaceOneModel;
 import com.mongodb.client.model.ReplaceOptions;
+import com.mongodb.client.model.ReturnDocument;
+import com.mongodb.client.model.UpdateOneModel;
+import com.mongodb.client.model.UpdateOptions;
+import com.mongodb.client.model.Updates;
 import com.mongodb.client.model.WriteModel;
 import org.bson.Document;
+import org.bson.conversions.Bson;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.net.URLEncoder;
@@ -21,6 +28,7 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
@@ -31,10 +39,12 @@ public final class MongoDailyRewardsStorage implements DailyRewardsBackend {
     private final String metaCollectionName;
     private final String playersCollectionName;
     private final String guildsCollectionName;
+    private final String locksCollectionName;
     private MongoClient client;
     private MongoCollection<Document> metaCollection;
     private MongoCollection<Document> playersCollection;
     private MongoCollection<Document> guildsCollection;
+    private MongoCollection<Document> locksCollection;
 
     public MongoDailyRewardsStorage(JavaPlugin plugin) {
         this.plugin = plugin;
@@ -45,6 +55,7 @@ public final class MongoDailyRewardsStorage implements DailyRewardsBackend {
         this.metaCollectionName = prefix + "metadata";
         this.playersCollectionName = prefix + "players";
         this.guildsCollectionName = prefix + "guilds";
+        this.locksCollectionName = prefix + "claim_locks";
     }
 
     @Override
@@ -59,6 +70,7 @@ public final class MongoDailyRewardsStorage implements DailyRewardsBackend {
             metaCollection = database.getCollection(metaCollectionName);
             playersCollection = database.getCollection(playersCollectionName);
             guildsCollection = database.getCollection(guildsCollectionName);
+            locksCollection = database.getCollection(locksCollectionName);
         } finally {
             Thread.currentThread().setContextClassLoader(previousCl);
         }
@@ -108,224 +120,327 @@ public final class MongoDailyRewardsStorage implements DailyRewardsBackend {
         }
 
         for (Document doc : playersCollection.find()) {
-            String id = doc.getString("_id");
-            if (id == null) {
-                continue;
+            PlayerRecord record = playerFromDoc(doc);
+            if (record != null) {
+                state.getPlayers().put(record.getUuid(), record);
             }
-            UUID uuid;
-            try {
-                uuid = UUID.fromString(id);
-            } catch (IllegalArgumentException exception) {
-                continue;
-            }
-
-            String name = doc.getString("name");
-            PlayerRecord record = new PlayerRecord(uuid, name == null ? "Unknown" : name);
-
-            Document daysDoc = doc.get("days", Document.class);
-            if (daysDoc != null) {
-                for (Map.Entry<String, Object> entry : daysDoc.entrySet()) {
-                    LocalDate date = parseDate(entry.getKey());
-                    if (date != null && entry.getValue() instanceof Number num) {
-                        record.loadDailySeconds(date, num.longValue());
-                    }
-                }
-            }
-
-            List<String> notifications = doc.getList("qualification_notifications", String.class);
-            if (notifications != null) {
-                for (String d : notifications) {
-                    LocalDate parsed = parseDate(d);
-                    if (parsed != null) {
-                        record.loadQualificationNotification(parsed);
-                    }
-                }
-            }
-
-            record.loadRewardFields(
-                    name,
-                    doc.getInteger("current_streak", 0),
-                    doc.getInteger("longest_streak", 0),
-                    parseDate(doc.getString("last_processed_date")),
-                    parseDate(doc.getString("last_qualified_date")),
-                    doc.getString("pending_reward_id"),
-                    Boolean.TRUE.equals(doc.getBoolean("reward_attempted")),
-                    Boolean.TRUE.equals(doc.getBoolean("referral_milestone_claimed")),
-                    doc.getInteger("streak_seasonal_keys", 0),
-                    doc.getInteger("referral_seasonal_keys", 0)
-            );
-            record.loadTotals(
-                    doc.getInteger("total_qualified_days", 0),
-                    doc.getInteger("completed_streak_cycles", 0),
-                    doc.getInteger("total_streak_rewards", 0),
-                    doc.getInteger("total_referral_rewards", 0)
-            );
-
-            List<Integer> streakMilestones = doc.getList("claimed_streak_milestones", Integer.class);
-            if (streakMilestones != null) {
-                record.loadClaimedStreakMilestones(new TreeSet<>(streakMilestones));
-            }
-
-            List<Integer> referralMilestones = doc.getList("claimed_referral_milestones", Integer.class);
-            Set<Integer> referralSet = referralMilestones == null ? new TreeSet<>() : new TreeSet<>(referralMilestones);
-            if (referralSet.isEmpty() && record.isReferralMilestoneClaimed()) {
-                int legacyReq = Math.max(1, plugin.getConfig().getInt("referrals.required-qualified-referrals", 10));
-                referralSet.add(legacyReq);
-            }
-            record.loadClaimedReferralMilestones(referralSet);
-
-            List<Document> queuedDocs = doc.getList("queued_rewards", Document.class);
-            if (queuedDocs != null) {
-                List<QueuedReward> queued = new ArrayList<>();
-                for (Document qDoc : queuedDocs) {
-                    List<String> cmds = qDoc.getList("commands", String.class);
-                    queued.add(new QueuedReward(
-                            qDoc.getString("claim_id"),
-                            qDoc.getString("kind"),
-                            qDoc.getInteger("milestone", 0),
-                            qDoc.getString("reward_name"),
-                            cmds == null ? List.of() : cmds,
-                            qDoc.getString("message"),
-                            qDoc.getString("broadcast"),
-                            Boolean.TRUE.equals(qDoc.getBoolean("count_as_key")),
-                            qDoc.getLong("created_at") == null ? 0L : qDoc.getLong("created_at")
-                    ));
-                }
-                record.loadQueuedRewards(queued);
-            }
-
-            state.getPlayers().put(uuid, record);
         }
 
         for (Document gDoc : guildsCollection.find()) {
-            Number idNum = gDoc.get("_id", Number.class);
-            if (idNum == null || idNum.longValue() <= 0L) {
-                continue;
+            GuildRecord gRecord = guildFromDoc(gDoc);
+            if (gRecord != null) {
+                state.getGuilds().put(gRecord.getGuildId(), gRecord);
             }
-            long guildId = idNum.longValue();
-            String gName = gDoc.getString("name");
-            GuildRecord gRecord = new GuildRecord(guildId, gName == null ? ("Guild#" + guildId) : gName);
-            List<Integer> streakMilestones = gDoc.getList("claimed_streak_milestones", Integer.class);
-            List<Integer> sizeMilestones = gDoc.getList("claimed_size_milestones", Integer.class);
-            gRecord.loadFields(
-                    gName,
-                    gDoc.getInteger("current_streak", 0),
-                    gDoc.getInteger("longest_streak", 0),
-                    parseDate(gDoc.getString("last_processed_date")),
-                    parseDate(gDoc.getString("last_qualified_date")),
-                    gDoc.getInteger("last_qualified_members", 0),
-                    gDoc.getInteger("total_rewards_granted", 0),
-                    streakMilestones == null ? Set.of() : new TreeSet<>(streakMilestones),
-                    sizeMilestones == null ? Set.of() : new TreeSet<>(sizeMilestones)
-            );
-            gRecord.loadTotals(
-                    gDoc.getInteger("total_qualified_days", 0),
-                    gDoc.getInteger("completed_streak_cycles", 0)
-            );
-            state.getGuilds().put(guildId, gRecord);
         }
 
         return state;
     }
 
+    private PlayerRecord playerFromDoc(Document doc) {
+        if (doc == null) {
+            return null;
+        }
+        String id = doc.getString("_id");
+        if (id == null) {
+            return null;
+        }
+        UUID uuid;
+        try {
+            uuid = UUID.fromString(id);
+        } catch (IllegalArgumentException exception) {
+            return null;
+        }
+
+        String name = doc.getString("name");
+        PlayerRecord record = new PlayerRecord(uuid, name == null ? "Unknown" : name);
+
+        Document daysDoc = doc.get("days", Document.class);
+        if (daysDoc != null) {
+            for (Map.Entry<String, Object> entry : daysDoc.entrySet()) {
+                LocalDate date = parseDate(entry.getKey());
+                if (date != null && entry.getValue() instanceof Number num) {
+                    record.loadDailySeconds(date, num.longValue());
+                }
+            }
+        }
+
+        List<String> notifications = doc.getList("qualification_notifications", String.class);
+        if (notifications != null) {
+            for (String d : notifications) {
+                LocalDate parsed = parseDate(d);
+                if (parsed != null) {
+                    record.loadQualificationNotification(parsed);
+                }
+            }
+        }
+
+        record.loadRewardFields(
+                name,
+                doc.getInteger("current_streak", 0),
+                doc.getInteger("longest_streak", 0),
+                parseDate(doc.getString("last_processed_date")),
+                parseDate(doc.getString("last_qualified_date")),
+                doc.getString("pending_reward_id"),
+                Boolean.TRUE.equals(doc.getBoolean("reward_attempted")),
+                Boolean.TRUE.equals(doc.getBoolean("referral_milestone_claimed")),
+                doc.getInteger("streak_seasonal_keys", 0),
+                doc.getInteger("referral_seasonal_keys", 0)
+        );
+        record.loadTotals(
+                doc.getInteger("total_qualified_days", 0),
+                doc.getInteger("completed_streak_cycles", 0),
+                doc.getInteger("total_streak_rewards", 0),
+                doc.getInteger("total_referral_rewards", 0)
+        );
+
+        List<Integer> streakMilestones = doc.getList("claimed_streak_milestones", Integer.class);
+        if (streakMilestones != null) {
+            record.loadClaimedStreakMilestones(new TreeSet<>(streakMilestones));
+        }
+
+        List<Integer> referralMilestones = doc.getList("claimed_referral_milestones", Integer.class);
+        Set<Integer> referralSet = referralMilestones == null ? new TreeSet<>() : new TreeSet<>(referralMilestones);
+        if (referralSet.isEmpty() && record.isReferralMilestoneClaimed()) {
+            int legacyReq = Math.max(1, plugin.getConfig().getInt("referrals.required-qualified-referrals", 10));
+            referralSet.add(legacyReq);
+        }
+        record.loadClaimedReferralMilestones(referralSet);
+
+        List<Document> queuedDocs = doc.getList("queued_rewards", Document.class);
+        if (queuedDocs != null) {
+            List<QueuedReward> queued = new ArrayList<>();
+            for (Document qDoc : queuedDocs) {
+                List<String> cmds = qDoc.getList("commands", String.class);
+                queued.add(new QueuedReward(
+                        qDoc.getString("claim_id"),
+                        qDoc.getString("kind"),
+                        qDoc.getInteger("milestone", 0),
+                        qDoc.getString("reward_name"),
+                        cmds == null ? List.of() : cmds,
+                        qDoc.getString("message"),
+                        qDoc.getString("broadcast"),
+                        Boolean.TRUE.equals(qDoc.getBoolean("count_as_key")),
+                        qDoc.getLong("created_at") == null ? 0L : qDoc.getLong("created_at")
+                ));
+            }
+            record.loadQueuedRewards(queued);
+        }
+        return record;
+    }
+
+    private GuildRecord guildFromDoc(Document gDoc) {
+        if (gDoc == null) {
+            return null;
+        }
+        Number idNum = gDoc.get("_id", Number.class);
+        if (idNum == null || idNum.longValue() <= 0L) {
+            return null;
+        }
+        long guildId = idNum.longValue();
+        String gName = gDoc.getString("name");
+        GuildRecord gRecord = new GuildRecord(guildId, gName == null ? ("Guild#" + guildId) : gName);
+        List<Integer> streakMilestones = gDoc.getList("claimed_streak_milestones", Integer.class);
+        List<Integer> sizeMilestones = gDoc.getList("claimed_size_milestones", Integer.class);
+        gRecord.loadFields(
+                gName,
+                gDoc.getInteger("current_streak", 0),
+                gDoc.getInteger("longest_streak", 0),
+                parseDate(gDoc.getString("last_processed_date")),
+                parseDate(gDoc.getString("last_qualified_date")),
+                gDoc.getInteger("last_qualified_members", 0),
+                gDoc.getInteger("total_rewards_granted", 0),
+                streakMilestones == null ? Set.of() : new TreeSet<>(streakMilestones),
+                sizeMilestones == null ? Set.of() : new TreeSet<>(sizeMilestones)
+        );
+        gRecord.loadTotals(
+                gDoc.getInteger("total_qualified_days", 0),
+                gDoc.getInteger("completed_streak_cycles", 0)
+        );
+        return gRecord;
+    }
+
+    @Override
+    public Optional<PlayerRecord> loadPlayer(UUID uuid) {
+        if (uuid == null) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(playerFromDoc(playersCollection.find(Filters.eq("_id", uuid.toString())).first()));
+    }
+
+    @Override
+    public Optional<GuildRecord> loadGuild(long guildId) {
+        if (guildId <= 0L) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(guildFromDoc(guildsCollection.find(Filters.eq("_id", guildId)).first()));
+    }
+
     @Override
     public void save(PluginState state) {
-        ReplaceOptions upsert = new ReplaceOptions().upsert(true);
+        UpdateOptions upsertUpdate = new UpdateOptions().upsert(true);
 
         List<String> onlineDates = new ArrayList<>();
         for (LocalDate date : Set.copyOf(state.getOnlineDates())) {
             onlineDates.add(date.toString());
         }
 
-        Document metaDoc = new Document("_id", "global")
-                .append("tracking_start_date", dateString(state.getTrackingStartDate()))
-                .append("last_processed_date", dateString(state.getLastProcessedDate()))
-                .append("last_guild_processed_date", dateString(state.getLastGuildProcessedDate()))
-                .append("online_dates", onlineDates)
-                .append("updated_at", System.currentTimeMillis());
-
-        metaCollection.replaceOne(Filters.eq("_id", "global"), metaDoc, upsert);
+        List<Bson> metaOps = new ArrayList<>();
+        metaOps.add(Updates.set("tracking_start_date", dateString(state.getTrackingStartDate())));
+        metaOps.add(Updates.set("last_processed_date", dateString(state.getLastProcessedDate())));
+        metaOps.add(Updates.set("last_guild_processed_date", dateString(state.getLastGuildProcessedDate())));
+        if (!onlineDates.isEmpty()) {
+            metaOps.add(Updates.addEachToSet("online_dates", onlineDates));
+        }
+        metaOps.add(Updates.set("updated_at", System.currentTimeMillis()));
+        metaCollection.updateOne(Filters.eq("_id", "global"), Updates.combine(metaOps), upsertUpdate);
 
         List<PlayerRecord> dirty = new ArrayList<>();
         List<PlayerRecord.Snapshot> snapshots = new ArrayList<>();
-        List<WriteModel<Document>> writes = new ArrayList<>();
-        long now = System.currentTimeMillis();
-
         for (PlayerRecord record : state.getPlayers().values()) {
-            if (!record.isDirty()) {
+            if (record.isDirty()) {
+                dirty.add(record);
+                snapshots.add(record.snapshot());
+            }
+        }
+
+        if (!snapshots.isEmpty()) {
+            savePlayerSnapshots(dirty, snapshots, System.currentTimeMillis());
+        }
+
+        List<GuildRecord> dirtyGuilds = new ArrayList<>();
+        List<GuildRecord.Snapshot> guildSnapshots = new ArrayList<>();
+        for (GuildRecord record : state.getGuilds().values()) {
+            if (record.isDirty()) {
+                dirtyGuilds.add(record);
+                guildSnapshots.add(record.snapshot());
+            }
+        }
+
+        if (!guildSnapshots.isEmpty()) {
+            saveGuildSnapshots(dirtyGuilds, guildSnapshots, System.currentTimeMillis());
+        }
+    }
+
+    @Override
+    public void savePlayer(PlayerRecord record, PluginState metaSource) {
+        if (record == null) {
+            return;
+        }
+        if (metaSource != null && !metaSource.getOnlineDates().isEmpty()) {
+            List<String> onlineDates = metaSource.getOnlineDates().stream().map(LocalDate::toString).toList();
+            metaCollection.updateOne(
+                    Filters.eq("_id", "global"),
+                    Updates.addEachToSet("online_dates", onlineDates),
+                    new UpdateOptions().upsert(true)
+            );
+        }
+        savePlayerSnapshots(List.of(record), List.of(record.snapshot()), System.currentTimeMillis());
+    }
+
+    @Override
+    public void saveGuild(GuildRecord record) {
+        if (record == null) {
+            return;
+        }
+        saveGuildSnapshots(List.of(record), List.of(record.snapshot()), System.currentTimeMillis());
+    }
+
+    private void savePlayerSnapshots(List<PlayerRecord> dirty, List<PlayerRecord.Snapshot> snapshots, long now) {
+        ReplaceOptions replaceUpsert = new ReplaceOptions().upsert(true);
+        UpdateOptions updateUpsert = new UpdateOptions().upsert(true);
+        List<WriteModel<Document>> writes = new ArrayList<>(snapshots.size());
+
+        for (PlayerRecord.Snapshot s : snapshots) {
+            String uuidStr = s.uuid().toString();
+            if (s.fullDaysSyncNeeded()) {
+                Document daysDoc = new Document();
+                for (Map.Entry<LocalDate, Long> entry : s.dailySeconds().entrySet()) {
+                    daysDoc.put(entry.getKey().toString(), entry.getValue());
+                }
+                List<String> notifications = s.qualificationNotifications().stream().map(LocalDate::toString).toList();
+                List<Document> queuedDocs = s.queuedRewards().stream().map(MongoDailyRewardsStorage::queuedToDoc).toList();
+                Document doc = new Document("_id", uuidStr)
+                        .append("name", s.name() == null || s.name().isBlank() ? "Unknown" : s.name())
+                        .append("days", daysDoc)
+                        .append("qualification_notifications", notifications)
+                        .append("current_streak", s.currentStreak())
+                        .append("longest_streak", s.longestStreak())
+                        .append("total_qualified_days", s.totalQualifiedDays())
+                        .append("completed_streak_cycles", s.completedStreakCycles())
+                        .append("total_streak_rewards", s.totalStreakRewardsClaimed())
+                        .append("total_referral_rewards", s.totalReferralRewardsClaimed())
+                        .append("last_processed_date", dateString(s.lastProcessedDate()))
+                        .append("last_qualified_date", dateString(s.lastQualifiedDate()))
+                        .append("pending_reward_id", s.pendingRewardId())
+                        .append("reward_attempted", s.rewardAttempted())
+                        .append("referral_milestone_claimed", s.referralMilestoneClaimed())
+                        .append("streak_seasonal_keys", s.streakSeasonalKeys())
+                        .append("referral_seasonal_keys", s.referralSeasonalKeys())
+                        .append("claimed_streak_milestones", new ArrayList<>(s.claimedStreakMilestones()))
+                        .append("claimed_referral_milestones", new ArrayList<>(s.claimedReferralMilestones()))
+                        .append("queued_rewards", queuedDocs)
+                        .append("updated_at", now);
+                writes.add(new ReplaceOneModel<>(Filters.eq("_id", uuidStr), doc, replaceUpsert));
                 continue;
             }
-            PlayerRecord.Snapshot s = record.snapshot();
-            dirty.add(record);
-            snapshots.add(s);
 
-            Document daysDoc = new Document();
-            for (Map.Entry<LocalDate, Long> entry : s.dailySeconds().entrySet()) {
-                daysDoc.put(entry.getKey().toString(), entry.getValue());
+            List<Bson> ops = new ArrayList<>();
+            ops.add(Updates.set("name", s.name() == null || s.name().isBlank() ? "Unknown" : s.name()));
+            for (Map.Entry<LocalDate, Long> delta : s.unsavedDailyDeltas().entrySet()) {
+                if (delta.getValue() > 0L) {
+                    ops.add(Updates.inc("days." + delta.getKey(), delta.getValue()));
+                }
             }
-
-            List<String> notifications = new ArrayList<>();
-            for (LocalDate date : s.qualificationNotifications()) {
-                notifications.add(date.toString());
+            if (!s.qualificationNotifications().isEmpty()) {
+                List<String> notifications = s.qualificationNotifications().stream().map(LocalDate::toString).toList();
+                ops.add(Updates.addEachToSet("qualification_notifications", notifications));
             }
-
-            List<Document> queuedDocs = new ArrayList<>(s.queuedRewards().size());
-            for (QueuedReward qr : s.queuedRewards()) {
-                queuedDocs.add(new Document("claim_id", qr.claimId())
-                        .append("kind", qr.kind())
-                        .append("milestone", qr.milestone())
-                        .append("reward_name", qr.rewardName())
-                        .append("commands", new ArrayList<>(qr.commands()))
-                        .append("message", qr.message())
-                        .append("broadcast", qr.broadcast())
-                        .append("count_as_key", qr.countAsSeasonalKey())
-                        .append("created_at", qr.createdAt()));
+            ops.add(Updates.set("current_streak", s.currentStreak()));
+            ops.add(Updates.set("longest_streak", s.longestStreak()));
+            ops.add(Updates.set("total_qualified_days", s.totalQualifiedDays()));
+            ops.add(Updates.set("completed_streak_cycles", s.completedStreakCycles()));
+            ops.add(Updates.set("total_streak_rewards", s.totalStreakRewardsClaimed()));
+            ops.add(Updates.set("total_referral_rewards", s.totalReferralRewardsClaimed()));
+            ops.add(Updates.set("last_processed_date", dateString(s.lastProcessedDate())));
+            ops.add(Updates.set("last_qualified_date", dateString(s.lastQualifiedDate())));
+            ops.add(Updates.set("pending_reward_id", s.pendingRewardId()));
+            ops.add(Updates.set("reward_attempted", s.rewardAttempted()));
+            ops.add(Updates.set("referral_milestone_claimed", s.referralMilestoneClaimed()));
+            ops.add(Updates.set("streak_seasonal_keys", s.streakSeasonalKeys()));
+            ops.add(Updates.set("referral_seasonal_keys", s.referralSeasonalKeys()));
+            ops.add(Updates.set("claimed_streak_milestones", new ArrayList<>(s.claimedStreakMilestones())));
+            ops.add(Updates.set("claimed_referral_milestones", new ArrayList<>(s.claimedReferralMilestones())));
+            if (!s.pendingEnqueueIds().isEmpty()) {
+                List<Document> toAdd = s.queuedRewards().stream()
+                        .filter(q -> s.pendingEnqueueIds().contains(q.claimId()))
+                        .map(MongoDailyRewardsStorage::queuedToDoc)
+                        .toList();
+                if (!toAdd.isEmpty()) {
+                    ops.add(Updates.pushEach("queued_rewards", toAdd));
+                }
             }
-
-            String uuidStr = s.uuid().toString();
-            Document doc = new Document("_id", uuidStr)
-                    .append("name", s.name() == null || s.name().isBlank() ? "Unknown" : s.name())
-                    .append("days", daysDoc)
-                    .append("qualification_notifications", notifications)
-                    .append("current_streak", s.currentStreak())
-                    .append("longest_streak", s.longestStreak())
-                    .append("total_qualified_days", s.totalQualifiedDays())
-                    .append("completed_streak_cycles", s.completedStreakCycles())
-                    .append("total_streak_rewards", s.totalStreakRewardsClaimed())
-                    .append("total_referral_rewards", s.totalReferralRewardsClaimed())
-                    .append("last_processed_date", dateString(s.lastProcessedDate()))
-                    .append("last_qualified_date", dateString(s.lastQualifiedDate()))
-                    .append("pending_reward_id", s.pendingRewardId())
-                    .append("reward_attempted", s.rewardAttempted())
-                    .append("referral_milestone_claimed", s.referralMilestoneClaimed())
-                    .append("streak_seasonal_keys", s.streakSeasonalKeys())
-                    .append("referral_seasonal_keys", s.referralSeasonalKeys())
-                    .append("claimed_streak_milestones", new ArrayList<>(s.claimedStreakMilestones()))
-                    .append("claimed_referral_milestones", new ArrayList<>(s.claimedReferralMilestones()))
-                    .append("queued_rewards", queuedDocs)
-                    .append("updated_at", now);
-
-            writes.add(new ReplaceOneModel<>(Filters.eq("_id", uuidStr), doc, upsert));
+            ops.add(Updates.set("updated_at", now));
+            writes.add(new UpdateOneModel<>(Filters.eq("_id", uuidStr), Updates.combine(ops), updateUpsert));
         }
 
         if (!writes.isEmpty()) {
             playersCollection.bulkWrite(writes);
             for (int i = 0; i < dirty.size(); i++) {
-                dirty.get(i).markSaved(snapshots.get(i).version());
+                PlayerRecord.Snapshot snap = snapshots.get(i);
+                dirty.get(i).markSaved(
+                        snap.version(),
+                        snap.unsavedDailyDeltas(),
+                        snap.pendingEnqueueIds(),
+                        snap.fullDaysSyncNeeded()
+                );
             }
         }
+    }
 
-        List<GuildRecord> dirtyGuilds = new ArrayList<>();
-        List<GuildRecord.Snapshot> guildSnapshots = new ArrayList<>();
-        List<WriteModel<Document>> guildWrites = new ArrayList<>();
-        for (GuildRecord record : state.getGuilds().values()) {
-            if (!record.isDirty()) {
-                continue;
-            }
-            GuildRecord.Snapshot s = record.snapshot();
-            dirtyGuilds.add(record);
-            guildSnapshots.add(s);
-
+    private void saveGuildSnapshots(List<GuildRecord> dirtyGuilds, List<GuildRecord.Snapshot> guildSnapshots, long now) {
+        ReplaceOptions upsert = new ReplaceOptions().upsert(true);
+        List<WriteModel<Document>> guildWrites = new ArrayList<>(guildSnapshots.size());
+        for (GuildRecord.Snapshot s : guildSnapshots) {
             Document gDoc = new Document("_id", s.guildId())
                     .append("name", s.name() == null || s.name().isBlank() ? ("Guild#" + s.guildId()) : s.name())
                     .append("current_streak", s.currentStreak())
@@ -342,13 +457,99 @@ public final class MongoDailyRewardsStorage implements DailyRewardsBackend {
 
             guildWrites.add(new ReplaceOneModel<>(Filters.eq("_id", s.guildId()), gDoc, upsert));
         }
-
         if (!guildWrites.isEmpty()) {
             guildsCollection.bulkWrite(guildWrites);
             for (int i = 0; i < dirtyGuilds.size(); i++) {
                 dirtyGuilds.get(i).markSaved(guildSnapshots.get(i).version());
             }
         }
+    }
+
+    @Override
+    public boolean tryClaimLock(String lockKey, String ownerServer) {
+        try {
+            locksCollection.insertOne(new Document("_id", lockKey)
+                    .append("owner_server", ownerServer)
+                    .append("acquired_at", System.currentTimeMillis()));
+            return true;
+        } catch (MongoWriteException exception) {
+            if (exception.getError().getCode() == 11000) {
+                return false;
+            }
+            throw exception;
+        }
+    }
+
+    @Override
+    public boolean tryAcquireLease(String leaseKey, String ownerServer, long ttlMillis) {
+        long now = System.currentTimeMillis();
+        locksCollection.deleteOne(Filters.and(
+                Filters.eq("_id", leaseKey),
+                Filters.lt("acquired_at", now - Math.max(1000L, ttlMillis))
+        ));
+        return tryClaimLock(leaseKey, ownerServer);
+    }
+
+    @Override
+    public void releaseLease(String leaseKey, String ownerServer) {
+        locksCollection.deleteOne(Filters.and(
+                Filters.eq("_id", leaseKey),
+                Filters.eq("owner_server", ownerServer)
+        ));
+    }
+
+    @Override
+    public void deleteClaimLock(String lockKey) {
+        locksCollection.deleteOne(Filters.eq("_id", lockKey));
+    }
+
+    @Override
+    public boolean tryConsumeQueuedReward(UUID uuid, String claimId) {
+        if (uuid == null || claimId == null || claimId.isBlank()) {
+            return false;
+        }
+        Document before = playersCollection.findOneAndUpdate(
+                Filters.and(
+                        Filters.eq("_id", uuid.toString()),
+                        Filters.elemMatch("queued_rewards", Filters.eq("claim_id", claimId))
+                ),
+                Updates.pull("queued_rewards", Filters.eq("claim_id", claimId)),
+                new FindOneAndUpdateOptions().returnDocument(ReturnDocument.BEFORE)
+        );
+        return before != null;
+    }
+
+    @Override
+    public void enqueueQueuedReward(UUID uuid, String playerName, QueuedReward reward) {
+        if (uuid == null || reward == null) {
+            return;
+        }
+        String uuidStr = uuid.toString();
+        String safeName = (playerName == null || playerName.isBlank()) ? "Unknown" : playerName;
+        playersCollection.updateOne(
+                Filters.and(
+                        Filters.eq("_id", uuidStr),
+                        Filters.ne("queued_rewards.claim_id", reward.claimId())
+                ),
+                Updates.combine(
+                        Updates.setOnInsert("name", safeName),
+                        Updates.push("queued_rewards", queuedToDoc(reward)),
+                        Updates.set("updated_at", System.currentTimeMillis())
+                ),
+                new UpdateOptions().upsert(true)
+        );
+    }
+
+    private static Document queuedToDoc(QueuedReward qr) {
+        return new Document("claim_id", qr.claimId())
+                .append("kind", qr.kind())
+                .append("milestone", qr.milestone())
+                .append("reward_name", qr.rewardName())
+                .append("commands", new ArrayList<>(qr.commands()))
+                .append("message", qr.message())
+                .append("broadcast", qr.broadcast())
+                .append("count_as_key", qr.countAsSeasonalKey())
+                .append("created_at", qr.createdAt());
     }
 
     @Override

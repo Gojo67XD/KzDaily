@@ -15,6 +15,7 @@ public final class PlayerRecord {
     private final UUID uuid;
     private String name = "";
     private final Map<LocalDate, Long> dailySeconds = new TreeMap<>();
+    private final Map<LocalDate, Long> unsavedDailyDeltas = new TreeMap<>();
     private final Set<LocalDate> qualificationNotificationsSent = new HashSet<>();
 
     private int currentStreak;
@@ -33,9 +34,11 @@ public final class PlayerRecord {
     private final Set<Integer> claimedStreakMilestones = new TreeSet<>();
     private final Set<Integer> claimedReferralMilestones = new TreeSet<>();
     private final List<QueuedReward> queuedRewards = new ArrayList<>();
+    private final Set<String> pendingEnqueueIds = new HashSet<>();
 
     private long changeVersion;
     private long savedVersion;
+    private boolean fullDaysSyncNeeded;
 
     public PlayerRecord(UUID uuid, String name) {
         this.uuid = uuid;
@@ -62,6 +65,7 @@ public final class PlayerRecord {
             return;
         }
         dailySeconds.merge(date, seconds, Long::sum);
+        unsavedDailyDeltas.merge(date, seconds, Long::sum);
         changeVersion++;
     }
 
@@ -323,10 +327,12 @@ public final class PlayerRecord {
             }
         }
         queuedRewards.add(reward);
+        pendingEnqueueIds.add(reward.claimId());
         changeVersion++;
     }
 
     public synchronized boolean removeQueuedReward(String claimId) {
+        pendingEnqueueIds.remove(claimId);
         boolean removed = queuedRewards.removeIf(r -> r.claimId().equals(claimId));
         if (removed) {
             changeVersion++;
@@ -336,6 +342,7 @@ public final class PlayerRecord {
 
     public synchronized void loadQueuedRewards(List<QueuedReward> rewards) {
         queuedRewards.clear();
+        pendingEnqueueIds.clear();
         if (rewards != null) {
             queuedRewards.addAll(rewards);
         }
@@ -384,7 +391,54 @@ public final class PlayerRecord {
     }
 
     public synchronized void markDirty() {
+        fullDaysSyncNeeded = true;
+        for (QueuedReward qr : queuedRewards) {
+            pendingEnqueueIds.add(qr.claimId());
+        }
         changeVersion++;
+    }
+
+    /**
+     * Replaces DB-backed fields from a freshly loaded remote record while preserving unsaved local seconds deltas.
+     */
+    public synchronized void applyRemoteSnapshot(PlayerRecord remote) {
+        if (remote == null || !uuid.equals(remote.getUuid())) {
+            return;
+        }
+        Snapshot r = remote.snapshot();
+        if (r.name() != null && !r.name().isBlank() && !r.name().equals("Unknown")) {
+            this.name = r.name();
+        }
+        this.dailySeconds.clear();
+        this.dailySeconds.putAll(r.dailySeconds());
+        for (Map.Entry<LocalDate, Long> delta : this.unsavedDailyDeltas.entrySet()) {
+            this.dailySeconds.merge(delta.getKey(), delta.getValue(), Long::sum);
+        }
+        this.qualificationNotificationsSent.addAll(r.qualificationNotifications());
+        this.currentStreak = r.currentStreak();
+        this.longestStreak = r.longestStreak();
+        this.totalQualifiedDays = r.totalQualifiedDays();
+        this.completedStreakCycles = r.completedStreakCycles();
+        this.totalStreakRewardsClaimed = r.totalStreakRewardsClaimed();
+        this.totalReferralRewardsClaimed = r.totalReferralRewardsClaimed();
+        this.lastProcessedDate = r.lastProcessedDate();
+        this.lastQualifiedDate = r.lastQualifiedDate();
+        this.pendingRewardId = r.pendingRewardId();
+        this.rewardAttempted = r.rewardAttempted();
+        this.referralMilestoneClaimed = r.referralMilestoneClaimed();
+        this.streakSeasonalKeys = r.streakSeasonalKeys();
+        this.referralSeasonalKeys = r.referralSeasonalKeys();
+        this.claimedStreakMilestones.clear();
+        this.claimedStreakMilestones.addAll(r.claimedStreakMilestones());
+        this.claimedReferralMilestones.clear();
+        this.claimedReferralMilestones.addAll(r.claimedReferralMilestones());
+        this.queuedRewards.clear();
+        this.queuedRewards.addAll(r.queuedRewards());
+        this.pendingEnqueueIds.clear();
+        this.fullDaysSyncNeeded = false;
+        if (this.unsavedDailyDeltas.isEmpty()) {
+            this.savedVersion = this.changeVersion;
+        }
     }
 
     /**
@@ -498,7 +552,43 @@ public final class PlayerRecord {
     }
 
     public synchronized void markSaved(long version) {
-        savedVersion = version;
+        markSaved(version, Map.of(), Set.of(), true);
+    }
+
+    public synchronized void markSaved(
+            long version,
+            Map<LocalDate, Long> savedDeltas,
+            Set<String> savedEnqueueIds,
+            boolean wasFullDaysSync
+    ) {
+        for (Map.Entry<LocalDate, Long> entry : savedDeltas.entrySet()) {
+            long consumed = entry.getValue();
+            if (consumed <= 0L) {
+                continue;
+            }
+            Long current = unsavedDailyDeltas.get(entry.getKey());
+            if (current == null) {
+                continue;
+            }
+            long rem = current - consumed;
+            if (rem <= 0L) {
+                unsavedDailyDeltas.remove(entry.getKey());
+            } else {
+                unsavedDailyDeltas.put(entry.getKey(), rem);
+            }
+        }
+        if (savedEnqueueIds != null && !savedEnqueueIds.isEmpty()) {
+            pendingEnqueueIds.removeAll(savedEnqueueIds);
+        }
+        if (wasFullDaysSync) {
+            fullDaysSyncNeeded = false;
+        }
+        if (unsavedDailyDeltas.isEmpty() && pendingEnqueueIds.isEmpty()) {
+            savedVersion = version;
+        } else {
+            // Keep dirty if new ticks arrived concurrently during this flush.
+            changeVersion++;
+        }
     }
 
     public synchronized Snapshot snapshot() {
@@ -506,6 +596,8 @@ public final class PlayerRecord {
                 uuid,
                 name,
                 new TreeMap<>(dailySeconds),
+                new TreeMap<>(unsavedDailyDeltas),
+                fullDaysSyncNeeded,
                 Set.copyOf(qualificationNotificationsSent),
                 currentStreak,
                 longestStreak,
@@ -523,6 +615,7 @@ public final class PlayerRecord {
                 Set.copyOf(claimedStreakMilestones),
                 Set.copyOf(claimedReferralMilestones),
                 List.copyOf(queuedRewards),
+                Set.copyOf(pendingEnqueueIds),
                 changeVersion
         );
     }
@@ -531,6 +624,8 @@ public final class PlayerRecord {
             UUID uuid,
             String name,
             Map<LocalDate, Long> dailySeconds,
+            Map<LocalDate, Long> unsavedDailyDeltas,
+            boolean fullDaysSyncNeeded,
             Set<LocalDate> qualificationNotifications,
             int currentStreak,
             int longestStreak,
@@ -548,6 +643,7 @@ public final class PlayerRecord {
             Set<Integer> claimedStreakMilestones,
             Set<Integer> claimedReferralMilestones,
             List<QueuedReward> queuedRewards,
+            Set<String> pendingEnqueueIds,
             long version
     ) {
     }

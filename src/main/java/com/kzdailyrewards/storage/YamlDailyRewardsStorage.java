@@ -26,15 +26,19 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 
 public final class YamlDailyRewardsStorage implements DailyRewardsBackend {
 
     private final JavaPlugin plugin;
     private final File dataFile;
+    private final Set<String> localLocks = ConcurrentHashMap.newKeySet();
+    private final Map<String, Long> localLeases = new ConcurrentHashMap<>();
 
     public YamlDailyRewardsStorage(JavaPlugin plugin, File dataFile) {
         this.plugin = plugin;
@@ -358,7 +362,13 @@ public final class YamlDailyRewardsStorage implements DailyRewardsBackend {
         for (var entry : snapshots.entrySet()) {
             PlayerRecord record = state.getPlayers().get(entry.getKey());
             if (record != null) {
-                record.markSaved(entry.getValue().version());
+                PlayerRecord.Snapshot snap = entry.getValue();
+                record.markSaved(
+                        snap.version(),
+                        snap.unsavedDailyDeltas(),
+                        snap.pendingEnqueueIds(),
+                        snap.fullDaysSyncNeeded()
+                );
             }
         }
         for (var entry : guildSnapshots.entrySet()) {
@@ -367,6 +377,80 @@ public final class YamlDailyRewardsStorage implements DailyRewardsBackend {
                 gRecord.markSaved(entry.getValue().version());
             }
         }
+    }
+
+    @Override
+    public Optional<PlayerRecord> loadPlayer(UUID uuid) throws IOException, InvalidConfigurationException {
+        return Optional.ofNullable(load().getPlayers().get(uuid));
+    }
+
+    @Override
+    public Optional<GuildRecord> loadGuild(long guildId) throws IOException, InvalidConfigurationException {
+        return Optional.ofNullable(load().getGuilds().get(guildId));
+    }
+
+    @Override
+    public void savePlayer(PlayerRecord record, PluginState metaSource) throws IOException, InvalidConfigurationException {
+        PluginState merged = load();
+        merged.applyRemote(metaSource);
+        merged.getPlayers().put(record.getUuid(), record);
+        save(merged);
+    }
+
+    @Override
+    public void saveGuild(GuildRecord record) throws IOException, InvalidConfigurationException {
+        PluginState merged = load();
+        merged.getGuilds().put(record.getGuildId(), record);
+        save(merged);
+    }
+
+    @Override
+    public boolean tryClaimLock(String lockKey, String ownerServer) {
+        return localLocks.add(lockKey);
+    }
+
+    @Override
+    public boolean tryAcquireLease(String leaseKey, String ownerServer, long ttlMillis) {
+        long now = System.currentTimeMillis();
+        final boolean[] won = {false};
+        localLeases.compute(leaseKey, (k, expiresAt) -> {
+            if (expiresAt == null || expiresAt < now) {
+                won[0] = true;
+                return now + ttlMillis;
+            }
+            return expiresAt;
+        });
+        return won[0];
+    }
+
+    @Override
+    public void releaseLease(String leaseKey, String ownerServer) {
+        localLeases.remove(leaseKey);
+    }
+
+    @Override
+    public void deleteClaimLock(String lockKey) {
+        localLocks.remove(lockKey);
+    }
+
+    @Override
+    public boolean tryConsumeQueuedReward(UUID uuid, String claimId) throws IOException, InvalidConfigurationException {
+        PluginState state = load();
+        PlayerRecord record = state.getPlayers().get(uuid);
+        if (record == null || !record.removeQueuedReward(claimId)) {
+            return false;
+        }
+        save(state);
+        return true;
+    }
+
+    @Override
+    public void enqueueQueuedReward(UUID uuid, String playerName, QueuedReward reward)
+            throws IOException, InvalidConfigurationException {
+        PluginState state = load();
+        PlayerRecord record = state.getPlayers().computeIfAbsent(uuid, k -> new PlayerRecord(k, playerName));
+        record.addQueuedReward(reward);
+        save(state);
     }
 
     @Override

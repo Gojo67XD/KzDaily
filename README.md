@@ -25,7 +25,7 @@ Daily active playtime tracker, multi-day streak cycle rewards, referral mileston
   - Native `items:` (`"DIAMOND:{scaled:2}"`) and Vault `money:` avoid `/give` and `/eco` console spam while still allowing any custom command (`pcrates`, `nexo give`, LuckPerms, etc.) under `commands:`.
   - `known-players-only: true` skips cross-server guild UUIDs who have never played on this server; `require-online: true` queues offline local players cleanly until join.
   - `only-highest-tier-per-check: true` prevents bulk initial scans from firing every lower size tier at once.
-- **Seven Storage Backends (`database.active-db`):** `sqlite` (default, WAL mode), `mysql`, `mariadb`, `postgresql`, `clickhouse`, `mongodb`, and `yaml`, with safe automatic schema column upgrades and automatic first-start migration from legacy `KzDaily` / `KzRewards` YAML & SQLite files.
+- **Seven Storage Backends & Multi-Server Proxy Sync (`database.active-db`, `network:`):** `sqlite` (default, WAL mode), `mysql`, `mariadb`, `postgresql`, `clickhouse`, `mongodb`, and `yaml`, with safe SQL schema upgrades, automatic first-start migration from legacy `KzDaily` / `KzRewards`, async reload on join / delta flush on quit, and `<prefix>claim_locks` + atomic `queued_rewards` consumption so multiple servers sharing one DB never double-reward.
 
 ---
 

@@ -51,4 +51,35 @@ public final class PluginState {
     public void setLastGuildProcessedDate(LocalDate lastGuildProcessedDate) {
         this.lastGuildProcessedDate = lastGuildProcessedDate;
     }
+
+    /**
+     * Applies authoritative state reloaded from the shared backend while preserving local unsaved playtime deltas.
+     */
+    public void applyRemote(PluginState remote) {
+        if (remote == null) {
+            return;
+        }
+        this.trackingStartDate = remote.getTrackingStartDate();
+        this.lastProcessedDate = remote.getLastProcessedDate();
+        this.lastGuildProcessedDate = remote.getLastGuildProcessedDate();
+        this.onlineDates.addAll(remote.getOnlineDates());
+
+        for (Map.Entry<UUID, PlayerRecord> entry : remote.getPlayers().entrySet()) {
+            PlayerRecord local = this.players.get(entry.getKey());
+            if (local == null) {
+                this.players.put(entry.getKey(), entry.getValue());
+            } else {
+                local.applyRemoteSnapshot(entry.getValue());
+            }
+        }
+
+        for (Map.Entry<Long, GuildRecord> entry : remote.getGuilds().entrySet()) {
+            GuildRecord local = this.guilds.get(entry.getKey());
+            if (local == null) {
+                this.guilds.put(entry.getKey(), entry.getValue());
+            } else {
+                local.applyRemoteSnapshot(entry.getValue());
+            }
+        }
+    }
 }

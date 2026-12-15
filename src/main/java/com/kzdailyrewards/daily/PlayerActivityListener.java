@@ -35,7 +35,7 @@ public final class PlayerActivityListener implements Listener {
     @EventHandler
     public void onJoin(PlayerJoinEvent event) {
         tracker.startSession(event.getPlayer());
-        rewardsManager.deliverQueuedRewards(event.getPlayer());
+        rewardsManager.syncPlayerOnJoinAsync(event.getPlayer());
         if (guildsHook != null) {
             guildsHook.warmPlayer(event.getPlayer().getUniqueId());
         }

@@ -50,58 +50,67 @@ public final class ReferralMilestoneListener implements Listener {
                 : 0;
         UUID inviterUuid = event.getInviterUuid();
 
-        PlayerRecord record = store.getOrCreate(inviterUuid, "Unknown");
-        List<RewardDefinition> unlocked = new ArrayList<>();
-        Set<Integer> previousClaimedSnapshot;
-        boolean resetTriggered = false;
-        String cachedName;
-
-        synchronized (record) {
-            previousClaimedSnapshot = record.getClaimedReferralMilestones();
-
-            // Clear legacy cycle claims cleanly when wrapping past the previous cycle target.
-            if (resetAfterCycle
-                    && totalReferrals > cycleReferrals
-                    && cycleProgress < cycleReferrals
-                    && record.hasClaimedReferralMilestone(cycleReferrals)) {
-                record.clearClaimedReferralMilestones();
-            }
-
-            for (RewardDefinition def : rewardConfig.getReferralRewards().values()) {
-                if (cycleProgress >= def.milestone()
-                        && !record.hasClaimedReferralMilestone(def.milestone())) {
-                    record.markReferralMilestoneClaimed(def.milestone());
-                    record.incrementTotalReferralRewardsClaimed();
-                    unlocked.add(def);
-                }
-            }
-
-            if (resetAfterCycle && cycleReferrals > 0 && cycleProgress >= cycleReferrals) {
-                record.clearClaimedReferralMilestones();
-                resetTriggered = true;
-            }
-
-            if (unlocked.isEmpty() && !resetTriggered) {
-                return;
-            }
-
-            if (!unlocked.isEmpty()) {
-                record.setReferralMilestoneClaimed(true);
-            }
-            cachedName = record.getName();
-        }
-
-        if (unlocked.isEmpty()) {
-            store.saveAsync();
-            return;
-        }
-
         Player onlineInviter = plugin.getServer().getPlayer(inviterUuid);
         String resolvedOnlineName = onlineInviter != null ? onlineInviter.getName() : null;
 
         plugin.getServer().getAsyncScheduler().runNow(plugin, asyncTask -> {
             if (!plugin.isEnabled()) {
-                rollbackClaims(record, previousClaimedSnapshot, unlocked.size());
+                return;
+            }
+
+            PlayerRecord record = store.isSyncOnJoinQuit()
+                    ? store.reloadPlayer(inviterUuid)
+                    : store.getOrCreate(inviterUuid, "Unknown");
+            if (record == null) {
+                record = store.getOrCreate(inviterUuid, "Unknown");
+            }
+
+            List<RewardDefinition> unlocked = new ArrayList<>();
+            Set<Integer> previousClaimedSnapshot;
+            boolean resetTriggered = false;
+            String cachedName;
+
+            synchronized (record) {
+                previousClaimedSnapshot = record.getClaimedReferralMilestones();
+
+                if (resetAfterCycle
+                        && totalReferrals > cycleReferrals
+                        && cycleProgress < cycleReferrals
+                        && record.hasClaimedReferralMilestone(cycleReferrals)) {
+                    record.clearClaimedReferralMilestones();
+                }
+
+                for (RewardDefinition def : rewardConfig.getReferralRewards().values()) {
+                    if (cycleProgress >= def.milestone()
+                            && !record.hasClaimedReferralMilestone(def.milestone())) {
+                        String lockKey = "ref_milestone:" + inviterUuid + ":c" + cycleIndex + ":m" + def.milestone();
+                        if (!store.tryClaimLock(lockKey)) {
+                            record.markReferralMilestoneClaimed(def.milestone());
+                            continue;
+                        }
+                        record.markReferralMilestoneClaimed(def.milestone());
+                        record.incrementTotalReferralRewardsClaimed();
+                        unlocked.add(def);
+                    }
+                }
+
+                if (resetAfterCycle && cycleReferrals > 0 && cycleProgress >= cycleReferrals) {
+                    record.clearClaimedReferralMilestones();
+                    resetTriggered = true;
+                }
+
+                if (unlocked.isEmpty() && !resetTriggered) {
+                    return;
+                }
+
+                if (!unlocked.isEmpty()) {
+                    record.setReferralMilestoneClaimed(true);
+                }
+                cachedName = record.getName();
+            }
+
+            if (unlocked.isEmpty()) {
+                store.savePlayerNow(inviterUuid);
                 return;
             }
 
@@ -118,7 +127,7 @@ public final class ReferralMilestoneListener implements Listener {
 
             record.setName(playerName);
 
-            if (!store.save()) {
+            if (!store.savePlayerNow(inviterUuid)) {
                 rollbackClaims(record, previousClaimedSnapshot, unlocked.size());
                 plugin.getLogger().severe(
                         "Could not save referral milestone claim(s) for " + playerName + "."
@@ -131,7 +140,7 @@ public final class ReferralMilestoneListener implements Listener {
                     "&a&lReferral Reward! &7You've received a Seasonal Key!"
             );
 
-            boolean anyChanged = false;
+            boolean keyUpdated = false;
             for (RewardDefinition def : unlocked) {
                 List<String> commands = renderReferralTexts(
                         def.renderCommands(inviterUuid, playerName, cycleProgress, true),
@@ -154,8 +163,9 @@ public final class ReferralMilestoneListener implements Listener {
                 );
 
                 Player currentOnline = plugin.getServer().getPlayer(inviterUuid);
-                if (def.requireOnline() && (currentOnline == null || !currentOnline.isOnline())) {
-                    record.addQueuedReward(new QueuedReward(
+                boolean needsOnline = def.requireOnline() || RewardService.containsItemAction(commands);
+                if (needsOnline && (currentOnline == null || !currentOnline.isOnline())) {
+                    store.enqueueQueuedReward(inviterUuid, playerName, new QueuedReward(
                             inviterUuid + ":ref:c" + cycleIndex + ":" + def.milestone(),
                             "referral",
                             def.milestone(),
@@ -166,7 +176,6 @@ public final class ReferralMilestoneListener implements Listener {
                             def.countAsSeasonalKey(),
                             System.currentTimeMillis()
                     ));
-                    anyChanged = true;
                     continue;
                 }
 
@@ -196,13 +205,13 @@ public final class ReferralMilestoneListener implements Listener {
                         synchronized (record) {
                             record.setReferralSeasonalKeys(record.getReferralSeasonalKeys() + 1);
                         }
-                        anyChanged = true;
+                        keyUpdated = true;
                     }
                 }
             }
 
-            if (anyChanged) {
-                store.save();
+            if (keyUpdated) {
+                store.savePlayerNow(inviterUuid);
             }
         });
     }

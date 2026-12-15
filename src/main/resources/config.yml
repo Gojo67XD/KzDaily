@@ -25,8 +25,17 @@ processing:
   check-interval-seconds: 60
   # Background async auto-save interval in seconds (minimum 10).
   auto-save-interval-seconds: 60
+  # Grace seconds after midnight before rolling over yesterday's streaks (lets proxy servers flush).
+  rollover-delay-seconds: 15
   # Use a silent feedback sink when dispatching commands instead of Bukkit console feedback (enable if plugins spam console).
   silent-command-dispatch: false
+
+# Multi-server proxy sync & distributed locking settings (when multiple servers share 1 DB)
+network:
+  # Unique server name (leave "default" to auto-append a per-JVM instance ID).
+  server-id: "default"
+  # Reload player state from database on join and flush immediately on quit/server-switch.
+  sync-on-join-quit: true
 
 login-streak:
   # Legacy fallback if rewards.yml has no streak-rewards configured:

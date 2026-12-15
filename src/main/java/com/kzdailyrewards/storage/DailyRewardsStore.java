@@ -1,7 +1,9 @@
 package com.kzdailyrewards.storage;
 
+import com.kzdailyrewards.model.GuildRecord;
 import com.kzdailyrewards.model.PlayerRecord;
 import com.kzdailyrewards.model.PluginState;
+import com.kzdailyrewards.model.QueuedReward;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.io.File;
@@ -15,6 +17,8 @@ import java.util.logging.Level;
 
 public final class DailyRewardsStore {
 
+    private static final String JVM_NODE_SUFFIX = UUID.randomUUID().toString().substring(0, 8);
+
     private final JavaPlugin plugin;
     private final File unifiedYamlFile;
     private final ReentrantLock ioLock = new ReentrantLock();
@@ -25,10 +29,29 @@ public final class DailyRewardsStore {
     private DailyRewardsBackend backend;
     private StorageType storageType;
     private volatile boolean loaded;
+    private volatile String serverId = "node-" + JVM_NODE_SUFFIX;
+    private volatile boolean syncOnJoinQuit = true;
 
     public DailyRewardsStore(JavaPlugin plugin) {
         this.plugin = plugin;
         this.unifiedYamlFile = new File(plugin.getDataFolder(), "kzdailyrewards-data.yml");
+        reloadNetworkSettings();
+    }
+
+    public void reloadNetworkSettings() {
+        String raw = plugin.getConfig().getString("network.server-id", "default");
+        this.serverId = (raw == null || raw.isBlank() || raw.equalsIgnoreCase("default"))
+                ? "node-" + JVM_NODE_SUFFIX
+                : raw.trim();
+        this.syncOnJoinQuit = plugin.getConfig().getBoolean("network.sync-on-join-quit", true);
+    }
+
+    public String getServerId() {
+        return serverId;
+    }
+
+    public boolean isSyncOnJoinQuit() {
+        return syncOnJoinQuit;
     }
 
     public boolean load() {
@@ -234,6 +257,211 @@ public final class DailyRewardsStore {
                     exception
             );
             return false;
+        } finally {
+            ioLock.unlock();
+        }
+    }
+
+    public PlayerRecord reloadPlayer(UUID uuid) {
+        if (uuid == null) {
+            return null;
+        }
+        ioLock.lock();
+        try {
+            if (backend == null) {
+                return state.getPlayers().get(uuid);
+            }
+            var remoteOpt = backend.loadPlayer(uuid);
+            if (remoteOpt.isEmpty()) {
+                return state.getPlayers().get(uuid);
+            }
+            PlayerRecord remote = remoteOpt.get();
+            PlayerRecord local = state.getPlayers().get(uuid);
+            if (local == null) {
+                state.getPlayers().put(uuid, remote);
+                return remote;
+            }
+            local.applyRemoteSnapshot(remote);
+            return local;
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.WARNING, "Failed reloading player " + uuid + " from " + storageType + ".", exception);
+            return state.getPlayers().get(uuid);
+        } finally {
+            ioLock.unlock();
+        }
+    }
+
+    public GuildRecord reloadGuild(long guildId) {
+        if (guildId <= 0L) {
+            return null;
+        }
+        ioLock.lock();
+        try {
+            if (backend == null) {
+                return state.getGuilds().get(guildId);
+            }
+            var remoteOpt = backend.loadGuild(guildId);
+            if (remoteOpt.isEmpty()) {
+                return state.getGuilds().get(guildId);
+            }
+            GuildRecord remote = remoteOpt.get();
+            GuildRecord local = state.getGuilds().get(guildId);
+            if (local == null) {
+                state.getGuilds().put(guildId, remote);
+                return remote;
+            }
+            local.applyRemoteSnapshot(remote);
+            return local;
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.WARNING, "Failed reloading guild #" + guildId + " from " + storageType + ".", exception);
+            return state.getGuilds().get(guildId);
+        } finally {
+            ioLock.unlock();
+        }
+    }
+
+    public boolean refreshStateFromBackend() {
+        ioLock.lock();
+        try {
+            if (backend == null) {
+                return false;
+            }
+            PluginState remote = backend.load();
+            state.applyRemote(remote);
+            return true;
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.WARNING, "Failed refreshing KzDailyRewards state from " + storageType + ".", exception);
+            return false;
+        } finally {
+            ioLock.unlock();
+        }
+    }
+
+    public void savePlayerAsync(UUID uuid) {
+        if (!plugin.isEnabled() || uuid == null) {
+            return;
+        }
+        plugin.getServer().getAsyncScheduler().runNow(plugin, task -> savePlayerNow(uuid));
+    }
+
+    public boolean savePlayerNow(UUID uuid) {
+        if (uuid == null) {
+            return false;
+        }
+        ioLock.lock();
+        try {
+            if (backend == null) {
+                return false;
+            }
+            PlayerRecord record = state.getPlayers().get(uuid);
+            if (record == null) {
+                return true;
+            }
+            backend.savePlayer(record, state);
+            return true;
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.SEVERE, "Could not save player " + uuid + " to " + storageType + ".", exception);
+            return false;
+        } finally {
+            ioLock.unlock();
+        }
+    }
+
+    public boolean saveGuildNow(long guildId) {
+        ioLock.lock();
+        try {
+            if (backend == null) {
+                return false;
+            }
+            GuildRecord record = state.getGuilds().get(guildId);
+            if (record == null) {
+                return true;
+            }
+            backend.saveGuild(record);
+            return true;
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.SEVERE, "Could not save guild #" + guildId + " to " + storageType + ".", exception);
+            return false;
+        } finally {
+            ioLock.unlock();
+        }
+    }
+
+    public boolean tryClaimLock(String lockKey) {
+        if (backend == null) {
+            return false;
+        }
+        try {
+            return backend.tryClaimLock(lockKey, serverId);
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.SEVERE, "Failed acquiring distributed claim lock " + lockKey + ".", exception);
+            return false;
+        }
+    }
+
+    public boolean tryAcquireLease(String leaseKey, long ttlMillis) {
+        if (backend == null) {
+            return false;
+        }
+        try {
+            return backend.tryAcquireLease(leaseKey, serverId, ttlMillis);
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.WARNING, "Failed acquiring distributed lease " + leaseKey + ".", exception);
+            return false;
+        }
+    }
+
+    public void releaseLease(String leaseKey) {
+        if (backend == null) {
+            return;
+        }
+        try {
+            backend.releaseLease(leaseKey, serverId);
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.WARNING, "Failed releasing distributed lease " + leaseKey + ".", exception);
+        }
+    }
+
+    public void deleteClaimLock(String lockKey) {
+        if (backend == null) {
+            return;
+        }
+        try {
+            backend.deleteClaimLock(lockKey);
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.WARNING, "Failed deleting distributed claim lock " + lockKey + ".", exception);
+        }
+    }
+
+    public boolean tryConsumeQueuedReward(UUID uuid, String claimId) {
+        ioLock.lock();
+        try {
+            if (backend == null) {
+                return false;
+            }
+            boolean won = backend.tryConsumeQueuedReward(uuid, claimId);
+            PlayerRecord local = state.getPlayers().get(uuid);
+            if (local != null) {
+                local.removeQueuedReward(claimId);
+            }
+            return won;
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.SEVERE, "Failed consuming queued reward " + claimId + ".", exception);
+            return false;
+        } finally {
+            ioLock.unlock();
+        }
+    }
+
+    public void enqueueQueuedReward(UUID uuid, String playerName, QueuedReward reward) {
+        ioLock.lock();
+        try {
+            if (backend == null) {
+                return;
+            }
+            backend.enqueueQueuedReward(uuid, playerName, reward);
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.SEVERE, "Failed queuing reward " + reward.claimId() + " for " + uuid + ".", exception);
         } finally {
             ioLock.unlock();
         }

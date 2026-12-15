@@ -264,6 +264,10 @@ public final class PlayerSessionTracker {
             long seconds = entry.getValue();
             session.record.addSeconds(entry.getKey(), seconds);
             session.totalActiveSeconds += seconds;
+            store.getState().getOnlineDates().add(entry.getKey());
+        }
+        if (credited.size() > 1) {
+            store.saveAsync();
         }
 
         session.lastAccountedSecond = Math.max(session.lastAccountedSecond, now);
@@ -323,6 +327,9 @@ public final class PlayerSessionTracker {
                 session.task.cancel();
                 session.task = null;
             }
+        }
+        if (store.isSyncOnJoinQuit()) {
+            store.savePlayerAsync(uuid);
         }
     }
 

@@ -93,6 +93,10 @@ public final class GuildRewardProcessor {
             }
 
             GuildRecord record = store.getOrCreateGuild(guild.guildId(), guild.name());
+            if (store.isSyncOnJoinQuit()) {
+                store.reloadGuild(guild.guildId());
+                record = store.getOrCreateGuild(guild.guildId(), guild.name());
+            }
             LocalDate lastProcessed = record.getLastProcessedDate();
             if (lastProcessed != null && !date.isAfter(lastProcessed)) {
                 continue;
@@ -149,11 +153,15 @@ public final class GuildRewardProcessor {
             );
 
             GuildRewardConfig.GuildRewardEntry dailyEntry = guildConfig.getDailyGoalReward();
-            if (dailyEntry != null && (!dailyEntry.commands().isEmpty() || !dailyEntry.globalCommands().isEmpty())) {
+            String dailyLockKey = "guild_daily:" + guild.guildId() + ":" + date;
+            if (dailyEntry != null
+                    && (!dailyEntry.commands().isEmpty() || !dailyEntry.globalCommands().isEmpty()
+                            || !dailyEntry.items().isEmpty() || dailyEntry.money() > 0.0)
+                    && store.tryClaimLock(dailyLockKey)) {
                 dispatchGuildReward(
                         guild,
                         record,
-                        "guild_daily:" + guild.guildId() + ":" + date,
+                        dailyLockKey,
                         newStreak,
                         qualifiedMembers.size(),
                         goal,
@@ -166,13 +174,16 @@ public final class GuildRewardProcessor {
             }
 
             GuildRewardConfig.GuildRewardEntry streakEntry = guildConfig.getGuildStreakRewards().get(newStreak);
-            if (streakEntry != null && !record.hasClaimedStreakMilestone(newStreak)) {
+            String streakLockKey = "guild_streak:" + guild.guildId() + ":" + date + ":d" + newStreak;
+            if (streakEntry != null
+                    && !record.hasClaimedStreakMilestone(newStreak)
+                    && store.tryClaimLock(streakLockKey)) {
                 record.markStreakMilestoneClaimed(newStreak);
-                store.save();
+                store.saveGuildNow(guild.guildId());
                 dispatchGuildReward(
                         guild,
                         record,
-                        "guild_streak:" + guild.guildId() + ":" + date + ":d" + newStreak,
+                        streakLockKey,
                         newStreak,
                         qualifiedMembers.size(),
                         goal,
@@ -191,9 +202,8 @@ public final class GuildRewardProcessor {
                     record.clearClaimedStreakMilestones();
                 }
             }
+            store.saveGuildNow(guild.guildId());
         }
-
-        store.save();
     }
 
     public int checkSizeMilestones() {
@@ -218,80 +228,96 @@ public final class GuildRewardProcessor {
             return 0;
         }
 
+        if (!store.tryAcquireLease("guild_size_scan", 30_000L)) {
+            return 0;
+        }
+
         GuildMultiplierSettings multSettings = guildConfig.resolveMultipliers(rewardConfigSupplier.get());
         Instant now = Instant.now();
         int unlockedCount = 0;
 
-        for (BMCGuildsHook.GuildSnapshot guild : guilds) {
-            if (!runningCheck.getAsBoolean()) {
-                break;
-            }
-            if (!guild.isEligible(guildConfig.isRequireActiveStatus(), guildConfig.isRequireTaxNotDue())) {
-                continue;
-            }
-
-            GuildRecord record = store.getOrCreateGuild(guild.guildId(), guild.name());
-            record.setName(guild.name());
-
-            List<GuildRewardConfig.GuildRewardEntry> newlyUnlocked = new ArrayList<>();
-            synchronized (record) {
-                for (GuildRewardConfig.GuildRewardEntry tier : guildConfig.getSizeMilestones().values()) {
-                    if (guild.memberCount() >= tier.milestone()
-                            && !record.hasClaimedSizeMilestone(tier.milestone())) {
-                        record.markSizeMilestoneClaimed(tier.milestone());
-                        newlyUnlocked.add(tier);
-                    }
+        try {
+            for (BMCGuildsHook.GuildSnapshot guild : guilds) {
+                if (!runningCheck.getAsBoolean()) {
+                    break;
                 }
-            }
-
-            if (newlyUnlocked.isEmpty()) {
-                continue;
-            }
-
-            if (!store.save()) {
-                plugin.getLogger().severe(
-                        "Failed saving guild size milestone claim for guild #" + guild.guildId() + "; aborting dispatch."
-                );
-                continue;
-            }
-
-            List<GuildMember> eligibleMembers = new ArrayList<>();
-            for (GuildMember m : guild.members()) {
-                if (guildConfig.isKnownPlayersOnly() && !isKnownServerPlayer(m.uuid())) {
+                if (!guild.isEligible(guildConfig.isRequireActiveStatus(), guildConfig.isRequireTaxNotDue())) {
                     continue;
                 }
-                if (BMCGuildsHook.meetsMembershipAge(m.joinedAt(), guildConfig.getMinMembershipHours(), now)) {
-                    eligibleMembers.add(m);
+
+                GuildRecord record = store.getOrCreateGuild(guild.guildId(), guild.name());
+                if (store.isSyncOnJoinQuit()) {
+                    store.reloadGuild(guild.guildId());
+                    record = store.getOrCreateGuild(guild.guildId(), guild.name());
+                }
+                record.setName(guild.name());
+
+                List<GuildRewardConfig.GuildRewardEntry> newlyUnlocked = new ArrayList<>();
+                synchronized (record) {
+                    for (GuildRewardConfig.GuildRewardEntry tier : guildConfig.getSizeMilestones().values()) {
+                        if (guild.memberCount() >= tier.milestone()
+                                && !record.hasClaimedSizeMilestone(tier.milestone())) {
+                            record.markSizeMilestoneClaimed(tier.milestone());
+                            newlyUnlocked.add(tier);
+                        }
+                    }
+                }
+
+                if (newlyUnlocked.isEmpty()) {
+                    continue;
+                }
+
+                if (!store.saveGuildNow(guild.guildId())) {
+                    plugin.getLogger().severe(
+                            "Failed saving guild size milestone claim for guild #" + guild.guildId() + "; aborting dispatch."
+                    );
+                    continue;
+                }
+
+                List<GuildMember> eligibleMembers = new ArrayList<>();
+                for (GuildMember m : guild.members()) {
+                    if (guildConfig.isKnownPlayersOnly() && !isKnownServerPlayer(m.uuid())) {
+                        continue;
+                    }
+                    if (BMCGuildsHook.meetsMembershipAge(m.joinedAt(), guildConfig.getMinMembershipHours(), now)) {
+                        eligibleMembers.add(m);
+                    }
+                }
+
+                List<GuildRewardConfig.GuildRewardEntry> tiersToDispatch =
+                        (guildConfig.isOnlyHighestTierPerCheck() && newlyUnlocked.size() > 1)
+                                ? List.of(newlyUnlocked.get(newlyUnlocked.size() - 1))
+                                : newlyUnlocked;
+
+                int streak = record.getCurrentStreak();
+                int goal = guildConfig.computeEffectiveDailyGoal(guild.memberCount());
+                for (GuildRewardConfig.GuildRewardEntry tier : tiersToDispatch) {
+                    String sizeLockKey = "guild_size:" + guild.guildId() + ":m" + tier.milestone();
+                    if (!store.tryClaimLock(sizeLockKey)) {
+                        continue;
+                    }
+                    unlockedCount++;
+                    dispatchGuildReward(
+                            guild,
+                            record,
+                            sizeLockKey,
+                            streak,
+                            record.getLastQualifiedMembers(),
+                            goal,
+                            tier,
+                            eligibleMembers,
+                            eligibleMembers,
+                            guildConfig.getRecipientMode(),
+                            multSettings
+                    );
+                    plugin.getLogger().info(
+                            "Guild #" + guild.guildId() + " (" + guild.name()
+                                    + ") unlocked size milestone " + tier.milestone() + " members."
+                    );
                 }
             }
-
-            List<GuildRewardConfig.GuildRewardEntry> tiersToDispatch =
-                    (guildConfig.isOnlyHighestTierPerCheck() && newlyUnlocked.size() > 1)
-                            ? List.of(newlyUnlocked.get(newlyUnlocked.size() - 1))
-                            : newlyUnlocked;
-
-            int streak = record.getCurrentStreak();
-            int goal = guildConfig.computeEffectiveDailyGoal(guild.memberCount());
-            for (GuildRewardConfig.GuildRewardEntry tier : tiersToDispatch) {
-                unlockedCount++;
-                dispatchGuildReward(
-                        guild,
-                        record,
-                        "guild_size:" + guild.guildId() + ":m" + tier.milestone(),
-                        streak,
-                        record.getLastQualifiedMembers(),
-                        goal,
-                        tier,
-                        eligibleMembers,
-                        eligibleMembers,
-                        guildConfig.getRecipientMode(),
-                        multSettings
-                );
-                plugin.getLogger().info(
-                        "Guild #" + guild.guildId() + " (" + guild.name()
-                                + ") unlocked size milestone " + tier.milestone() + " members."
-                );
-            }
+        } finally {
+            store.releaseLease("guild_size_scan");
         }
 
         return unlockedCount;

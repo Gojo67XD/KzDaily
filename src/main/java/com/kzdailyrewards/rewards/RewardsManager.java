@@ -15,6 +15,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
@@ -133,10 +134,13 @@ public final class RewardsManager {
 
             LocalDate currentDate = LocalDate.now(tracker.getZoneId());
             boolean dateAdded = state.getOnlineDates().add(currentDate);
-            boolean checkpointSaved = processCompletedDates();
+            boolean checkpointSaved = processCompletedDates(false);
 
             if ((dateAdded && !checkpointSaved) || hasDirtyPlayers()) {
                 store.save();
+            }
+            if (store.isSyncOnJoinQuit()) {
+                rewardService.pollOnlineQueuedRewards();
             }
         } catch (RuntimeException exception) {
             plugin.getLogger().log(Level.SEVERE, "Streak processing failed.", exception);
@@ -154,58 +158,87 @@ public final class RewardsManager {
         return false;
     }
 
-    private boolean processCompletedDates() {
+    private boolean processCompletedDates(boolean bypassDelay) {
         if (!isRunning()) {
             return false;
         }
 
         boolean savedAny = false;
-        LocalDate yesterday = LocalDate.now(tracker.getZoneId()).minusDays(1);
+        LocalDateTime nowDt = LocalDateTime.now(tracker.getZoneId());
+        long delaySeconds = bypassDelay
+                ? 0L
+                : Math.max(0L, plugin.getConfig().getLong("processing.rollover-delay-seconds", 15L));
+        LocalDate cutoffDate = nowDt.toLocalTime().toSecondOfDay() < delaySeconds
+                ? nowDt.toLocalDate().minusDays(2)
+                : nowDt.toLocalDate().minusDays(1);
 
         if (state.getLastProcessedDate() == null) {
-            LocalDate start = state.getTrackingStartDate();
-            if (start == null) {
-                return false;
+            if (store.isSyncOnJoinQuit()) {
+                store.refreshStateFromBackend();
             }
-            state.setLastProcessedDate(start.minusDays(1));
-            if (!store.save()) {
-                return false;
+            if (state.getLastProcessedDate() == null) {
+                LocalDate start = state.getTrackingStartDate();
+                if (start == null) {
+                    return false;
+                }
+                state.setLastProcessedDate(start.minusDays(1));
+                if (!store.save()) {
+                    return false;
+                }
+                savedAny = true;
             }
-            savedAny = true;
         }
 
         LocalDate lastProcessed = state.getLastProcessedDate();
         for (LocalDate date = lastProcessed.plusDays(1);
-             !date.isAfter(yesterday);
+             !date.isAfter(cutoffDate);
              date = date.plusDays(1)) {
             if (!isRunning()) {
                 return savedAny;
             }
 
-            if (!state.getOnlineDates().contains(date)) {
+            String leaseKey = "rollover:" + date;
+            if (!store.tryAcquireLease(leaseKey, 120_000L)) {
+                return savedAny;
+            }
+
+            try {
+                if (store.isSyncOnJoinQuit()) {
+                    store.refreshStateFromBackend();
+                }
+
+                LocalDate remoteProcessed = state.getLastProcessedDate();
+                if (remoteProcessed != null && !date.isAfter(remoteProcessed)) {
+                    continue;
+                }
+
+                if (!state.getOnlineDates().contains(date)) {
+                    state.setLastProcessedDate(date);
+                    if (!store.save()) {
+                        state.setLastProcessedDate(date.minusDays(1));
+                        return savedAny;
+                    }
+                    savedAny = true;
+                    plugin.getLogger().info("Preserving streaks for fully offline date " + date);
+                    continue;
+                }
+
+                if (!streakProcessor.processDate(date)) {
+                    return savedAny;
+                }
+                guildProcessor.processDate(date);
+                state.setLastGuildProcessedDate(date);
+
+                LocalDate prev = state.getLastProcessedDate();
                 state.setLastProcessedDate(date);
                 if (!store.save()) {
-                    state.setLastProcessedDate(date.minusDays(1));
+                    state.setLastProcessedDate(prev);
                     return savedAny;
                 }
                 savedAny = true;
-                plugin.getLogger().info("Preserving streaks for fully offline date " + date);
-                continue;
+            } finally {
+                store.releaseLease(leaseKey);
             }
-
-            if (!streakProcessor.processDate(date)) {
-                return savedAny;
-            }
-            guildProcessor.processDate(date);
-            state.setLastGuildProcessedDate(date);
-
-            LocalDate prev = state.getLastProcessedDate();
-            state.setLastProcessedDate(date);
-            if (!store.save()) {
-                state.setLastProcessedDate(prev);
-                return savedAny;
-            }
-            savedAny = true;
         }
 
         return savedAny;
@@ -241,6 +274,7 @@ public final class RewardsManager {
 
     public void reload() {
         plugin.reloadConfig();
+        store.reloadNetworkSettings();
         tracker.reloadSettings();
         rewardConfig = RewardConfig.load(plugin);
         guildRewardConfig = GuildRewardConfig.load(plugin);
@@ -337,6 +371,26 @@ public final class RewardsManager {
 
     public RewardService getRewardService() {
         return rewardService;
+    }
+
+    public void syncPlayerOnJoinAsync(Player player) {
+        if (!store.isLoaded() || !isRunning()) {
+            return;
+        }
+        if (!store.isSyncOnJoinQuit()) {
+            rewardService.deliverQueuedRewards(player);
+            return;
+        }
+        UUID uuid = player.getUniqueId();
+        plugin.getServer().getAsyncScheduler().runNow(plugin, task -> {
+            if (!isRunning()) {
+                return;
+            }
+            store.reloadPlayer(uuid);
+            if (player.isOnline()) {
+                rewardService.deliverQueuedRewards(player);
+            }
+        });
     }
 
     public void deliverQueuedRewards(Player player) {

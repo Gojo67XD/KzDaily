@@ -213,6 +213,32 @@ public final class GuildRecord {
     }
 
     /**
+     * Replaces DB-backed fields from a freshly loaded remote GuildRecord.
+     */
+    public synchronized void applyRemoteSnapshot(GuildRecord remote) {
+        if (remote == null || guildId != remote.getGuildId()) {
+            return;
+        }
+        Snapshot other = remote.snapshot();
+        if (other.name() != null && !other.name().isBlank()) {
+            this.name = other.name();
+        }
+        this.currentStreak = other.currentStreak();
+        this.longestStreak = other.longestStreak();
+        this.totalQualifiedDays = other.totalQualifiedDays();
+        this.completedStreakCycles = other.completedStreakCycles();
+        this.lastProcessedDate = other.lastProcessedDate();
+        this.lastQualifiedDate = other.lastQualifiedDate();
+        this.lastQualifiedMembers = other.lastQualifiedMembers();
+        this.totalRewardsGranted = other.totalRewardsGranted();
+        this.claimedStreakMilestones.clear();
+        this.claimedStreakMilestones.addAll(other.claimedStreakMilestones());
+        this.claimedSizeMilestones.clear();
+        this.claimedSizeMilestones.addAll(other.claimedSizeMilestones());
+        this.savedVersion = this.changeVersion;
+    }
+
+    /**
      * Non-destructively merges a legacy GuildRecord into this record.
      */
     public synchronized boolean mergeFrom(GuildRecord legacy) {

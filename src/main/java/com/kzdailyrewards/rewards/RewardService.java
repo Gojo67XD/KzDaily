@@ -88,6 +88,7 @@ public final class RewardService {
         int bonusRolls = 0;
         String bonusNotice = "";
         String claimId = uuid + ":" + date + ":day" + reward.milestone();
+        String streakLockKey = "streak:" + claimId;
 
         synchronized (record) {
             if (record.getPendingRewardId() != null && record.isRewardAttempted()) {
@@ -98,7 +99,19 @@ public final class RewardService {
                 );
                 return false;
             }
+            if (record.hasClaimedStreakMilestone(reward.milestone())) {
+                return true;
+            }
+        }
 
+        if (!store.tryClaimLock(streakLockKey)) {
+            if (store.isSyncOnJoinQuit()) {
+                store.reloadPlayer(uuid);
+            }
+            return true;
+        }
+
+        synchronized (record) {
             playerName = record.getName();
             currentStreak = record.getCurrentStreak();
 
@@ -369,9 +382,9 @@ public final class RewardService {
         boolean unresolvableName = targetName == null || targetName.isBlank() || targetName.equals(targetUuid.toString());
         boolean mustQueue = !online && (requireOnline || containsItemAction(commands) || unresolvableName);
 
-        PlayerRecord record = store.getOrCreate(targetUuid, unresolvableName ? "Unknown" : targetName);
+        String safeName = unresolvableName ? "Unknown" : targetName;
         if (mustQueue) {
-            record.addQueuedReward(new QueuedReward(
+            QueuedReward queued = new QueuedReward(
                     claimId,
                     "guild",
                     milestone,
@@ -381,8 +394,13 @@ public final class RewardService {
                     renderedBroadcast,
                     countAsSeasonalKey,
                     System.currentTimeMillis()
-            ));
-            return store.save();
+            );
+            store.enqueueQueuedReward(targetUuid, safeName, queued);
+            PlayerRecord local = store.getState().getPlayers().get(targetUuid);
+            if (local != null) {
+                local.loadQueuedRewards(mergeQueuedLocal(local.getQueuedRewards(), queued));
+            }
+            return true;
         }
 
         for (String cmd : commands) {
@@ -482,7 +500,7 @@ public final class RewardService {
         return combined;
     }
 
-    private static boolean containsItemAction(List<String> actions) {
+    public static boolean containsItemAction(List<String> actions) {
         for (String action : actions) {
             if (action != null && action.startsWith(GuildMultiplierSettings.ITEM_ACTION_PREFIX)) {
                 return true;
@@ -501,25 +519,58 @@ public final class RewardService {
         return primary + "\n" + secondary;
     }
 
+    private static List<QueuedReward> mergeQueuedLocal(List<QueuedReward> existing, QueuedReward added) {
+        for (QueuedReward qr : existing) {
+            if (qr.claimId().equals(added.claimId())) {
+                return existing;
+            }
+        }
+        List<QueuedReward> merged = new ArrayList<>(existing.size() + 1);
+        merged.addAll(existing);
+        merged.add(added);
+        return merged;
+    }
+
+    public void pollOnlineQueuedRewards() {
+        if (!runningCheck.getAsBoolean()) {
+            return;
+        }
+        for (Player player : List.copyOf(plugin.getServer().getOnlinePlayers())) {
+            if (!runningCheck.getAsBoolean()) {
+                break;
+            }
+            if (!player.isOnline()) {
+                continue;
+            }
+            UUID uuid = player.getUniqueId();
+            PlayerRecord reloaded = store.reloadPlayer(uuid);
+            if (reloaded != null && !reloaded.getQueuedRewards().isEmpty()) {
+                deliverQueuedRewards(player);
+            }
+        }
+    }
+
     public void deliverQueuedRewards(Player player) {
         UUID uuid = player.getUniqueId();
-        PlayerRecord record = state.getPlayers().get(uuid);
-        if (record == null) {
-            return;
-        }
-
-        List<QueuedReward> pending = record.getQueuedRewards();
-        if (pending.isEmpty()) {
-            return;
-        }
-
         String playerName = player.getName();
         plugin.getServer().getAsyncScheduler().runNow(plugin, task -> {
-            if (!runningCheck.getAsBoolean()) {
+            if (!runningCheck.getAsBoolean() || !isPlayerOnline(uuid)) {
                 return;
             }
 
-            boolean changed = false;
+            PlayerRecord record = store.isSyncOnJoinQuit()
+                    ? store.reloadPlayer(uuid)
+                    : state.getPlayers().get(uuid);
+            if (record == null) {
+                return;
+            }
+
+            List<QueuedReward> pending = record.getQueuedRewards();
+            if (pending.isEmpty()) {
+                return;
+            }
+
+            boolean keyUpdated = false;
             for (QueuedReward queued : pending) {
                 if (!runningCheck.getAsBoolean() || !isPlayerOnline(uuid)) {
                     break;
@@ -529,6 +580,10 @@ public final class RewardService {
                 }
 
                 try {
+                    if (!store.tryConsumeQueuedReward(uuid, queued.claimId())) {
+                        continue;
+                    }
+
                     boolean ok = true;
                     for (String cmd : queued.commands()) {
                         String rendered = cmd.replace("{player}", playerName);
@@ -552,40 +607,43 @@ public final class RewardService {
                         }
                     }
 
-                    if (ok) {
-                        synchronized (record) {
-                            record.removeQueuedReward(queued.claimId());
-                            if (queued.countAsSeasonalKey()) {
-                                if (queued.isReferral()) {
-                                    record.setReferralSeasonalKeys(record.getReferralSeasonalKeys() + 1);
-                                } else {
-                                    record.setStreakSeasonalKeys(record.getStreakSeasonalKeys() + 1);
-                                }
-                            }
-                        }
-                        changed = true;
+                    if (!ok) {
+                        store.enqueueQueuedReward(uuid, playerName, queued);
+                        continue;
+                    }
 
-                        String notifyKey = queued.isReferral()
-                                ? "notifications.referral-reward.enabled"
-                                : (queued.isGuild()
-                                        ? "notifications.guild-reward.enabled"
-                                        : "notifications.streak-reward.enabled");
-                        if (queued.message() != null && !queued.message().isBlank()) {
-                            for (String line : queued.message().split("\n")) {
-                                notifyPlayer(uuid, notifyKey, line);
+                    synchronized (record) {
+                        record.removeQueuedReward(queued.claimId());
+                        if (queued.countAsSeasonalKey()) {
+                            if (queued.isReferral()) {
+                                record.setReferralSeasonalKeys(record.getReferralSeasonalKeys() + 1);
+                            } else {
+                                record.setStreakSeasonalKeys(record.getStreakSeasonalKeys() + 1);
                             }
+                            keyUpdated = true;
                         }
-                        if (!queued.isGuild()) {
-                            broadcastMessage(queued.broadcast());
+                    }
+
+                    String notifyKey = queued.isReferral()
+                            ? "notifications.referral-reward.enabled"
+                            : (queued.isGuild()
+                                    ? "notifications.guild-reward.enabled"
+                                    : "notifications.streak-reward.enabled");
+                    if (queued.message() != null && !queued.message().isBlank()) {
+                        for (String line : queued.message().split("\n")) {
+                            notifyPlayer(uuid, notifyKey, line);
                         }
+                    }
+                    if (!queued.isGuild()) {
+                        broadcastMessage(queued.broadcast());
                     }
                 } finally {
                     deliveringClaims.remove(queued.claimId());
                 }
             }
 
-            if (changed) {
-                store.save();
+            if (keyUpdated) {
+                store.savePlayerNow(uuid);
             }
         });
     }
