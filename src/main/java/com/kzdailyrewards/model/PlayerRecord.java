@@ -387,6 +387,116 @@ public final class PlayerRecord {
         changeVersion++;
     }
 
+    /**
+     * Non-destructively merges a legacy PlayerRecord into this record, keeping higher metrics and unioning dates.
+     */
+    public synchronized boolean mergeFrom(PlayerRecord legacy) {
+        if (legacy == null || !uuid.equals(legacy.getUuid())) {
+            return false;
+        }
+        Snapshot other = legacy.snapshot();
+        boolean changed = false;
+
+        if ((name == null || name.isBlank() || name.equals("Unknown"))
+                && other.name() != null && !other.name().isBlank() && !other.name().equals("Unknown")) {
+            name = other.name();
+            changed = true;
+        }
+
+        for (Map.Entry<LocalDate, Long> entry : other.dailySeconds().entrySet()) {
+            long incoming = Math.max(0L, entry.getValue());
+            long current = dailySeconds.getOrDefault(entry.getKey(), -1L);
+            if (incoming > current) {
+                dailySeconds.put(entry.getKey(), incoming);
+                changed = true;
+            }
+        }
+
+        for (LocalDate notifyDate : other.qualificationNotifications()) {
+            if (qualificationNotificationsSent.add(notifyDate)) {
+                changed = true;
+            }
+        }
+
+        if (other.currentStreak() > currentStreak
+                || (currentStreak == 0 && other.lastProcessedDate() != null && lastProcessedDate == null)) {
+            if (other.currentStreak() > currentStreak) {
+                currentStreak = other.currentStreak();
+                changed = true;
+            }
+        }
+        if (other.longestStreak() > longestStreak) {
+            longestStreak = other.longestStreak();
+            changed = true;
+        }
+        if (currentStreak > longestStreak) {
+            longestStreak = currentStreak;
+            changed = true;
+        }
+        if (other.totalQualifiedDays() > totalQualifiedDays) {
+            totalQualifiedDays = other.totalQualifiedDays();
+            changed = true;
+        }
+        if (other.completedStreakCycles() > completedStreakCycles) {
+            completedStreakCycles = other.completedStreakCycles();
+            changed = true;
+        }
+        if (other.totalStreakRewardsClaimed() > totalStreakRewardsClaimed) {
+            totalStreakRewardsClaimed = other.totalStreakRewardsClaimed();
+            changed = true;
+        }
+        if (other.totalReferralRewardsClaimed() > totalReferralRewardsClaimed) {
+            totalReferralRewardsClaimed = other.totalReferralRewardsClaimed();
+            changed = true;
+        }
+        if (other.lastProcessedDate() != null
+                && (lastProcessedDate == null || other.lastProcessedDate().isAfter(lastProcessedDate))) {
+            lastProcessedDate = other.lastProcessedDate();
+            changed = true;
+        }
+        if (other.lastQualifiedDate() != null
+                && (lastQualifiedDate == null || other.lastQualifiedDate().isAfter(lastQualifiedDate))) {
+            lastQualifiedDate = other.lastQualifiedDate();
+            changed = true;
+        }
+        if ((pendingRewardId == null || pendingRewardId.isBlank())
+                && other.pendingRewardId() != null && !other.pendingRewardId().isBlank()) {
+            pendingRewardId = other.pendingRewardId();
+            rewardAttempted = rewardAttempted || other.rewardAttempted();
+            changed = true;
+        }
+        if (!referralMilestoneClaimed && other.referralMilestoneClaimed()) {
+            referralMilestoneClaimed = true;
+            changed = true;
+        }
+        if (other.streakSeasonalKeys() > streakSeasonalKeys) {
+            streakSeasonalKeys = other.streakSeasonalKeys();
+            changed = true;
+        }
+        if (other.referralSeasonalKeys() > referralSeasonalKeys) {
+            referralSeasonalKeys = other.referralSeasonalKeys();
+            changed = true;
+        }
+        if (claimedStreakMilestones.addAll(other.claimedStreakMilestones())) {
+            changed = true;
+        }
+        if (claimedReferralMilestones.addAll(other.claimedReferralMilestones())) {
+            changed = true;
+        }
+        for (QueuedReward qr : other.queuedRewards()) {
+            boolean exists = queuedRewards.stream().anyMatch(e -> e.claimId().equals(qr.claimId()));
+            if (!exists) {
+                queuedRewards.add(qr);
+                changed = true;
+            }
+        }
+
+        if (changed) {
+            changeVersion++;
+        }
+        return changed;
+    }
+
     public synchronized void markSaved(long version) {
         savedVersion = version;
     }

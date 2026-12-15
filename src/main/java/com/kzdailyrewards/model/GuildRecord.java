@@ -212,6 +212,71 @@ public final class GuildRecord {
         changeVersion++;
     }
 
+    /**
+     * Non-destructively merges a legacy GuildRecord into this record.
+     */
+    public synchronized boolean mergeFrom(GuildRecord legacy) {
+        if (legacy == null || guildId != legacy.getGuildId()) {
+            return false;
+        }
+        Snapshot other = legacy.snapshot();
+        boolean changed = false;
+
+        if ((name == null || name.isBlank()) && other.name() != null && !other.name().isBlank()) {
+            name = other.name();
+            changed = true;
+        }
+        if (other.currentStreak() > currentStreak) {
+            currentStreak = other.currentStreak();
+            changed = true;
+        }
+        if (other.longestStreak() > longestStreak) {
+            longestStreak = other.longestStreak();
+            changed = true;
+        }
+        if (currentStreak > longestStreak) {
+            longestStreak = currentStreak;
+            changed = true;
+        }
+        if (other.totalQualifiedDays() > totalQualifiedDays) {
+            totalQualifiedDays = other.totalQualifiedDays();
+            changed = true;
+        }
+        if (other.completedStreakCycles() > completedStreakCycles) {
+            completedStreakCycles = other.completedStreakCycles();
+            changed = true;
+        }
+        if (other.lastProcessedDate() != null
+                && (lastProcessedDate == null || other.lastProcessedDate().isAfter(lastProcessedDate))) {
+            lastProcessedDate = other.lastProcessedDate();
+            changed = true;
+        }
+        if (other.lastQualifiedDate() != null
+                && (lastQualifiedDate == null || other.lastQualifiedDate().isAfter(lastQualifiedDate))) {
+            lastQualifiedDate = other.lastQualifiedDate();
+            changed = true;
+        }
+        if (other.lastQualifiedMembers() > lastQualifiedMembers) {
+            lastQualifiedMembers = other.lastQualifiedMembers();
+            changed = true;
+        }
+        if (other.totalRewardsGranted() > totalRewardsGranted) {
+            totalRewardsGranted = other.totalRewardsGranted();
+            changed = true;
+        }
+        if (claimedStreakMilestones.addAll(other.claimedStreakMilestones())) {
+            changed = true;
+        }
+        if (claimedSizeMilestones.addAll(other.claimedSizeMilestones())) {
+            changed = true;
+        }
+
+        if (changed) {
+            changeVersion++;
+        }
+        return changed;
+    }
+
     public synchronized void markSaved(long version) {
         savedVersion = version;
     }

@@ -15,8 +15,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.util.Locale;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -59,17 +64,17 @@ public final class YamlDailyRewardsStorage implements DailyRewardsBackend {
             throw new InvalidConfigurationException("YAML data contains an invalid tracking date.");
         }
 
-        LocalDate start = parseDate(yaml.getString("tracking-start-date"));
+        LocalDate start = readDate(yaml, "tracking-start-date");
         if (start != null) {
             state.setTrackingStartDate(start);
         }
 
-        LocalDate processed = parseDate(yaml.getString("last-processed-date"));
+        LocalDate processed = readDate(yaml, "last-processed-date");
         if (processed != null) {
             state.setLastProcessedDate(processed);
         }
 
-        LocalDate guildProcessed = parseDate(yaml.getString("last-guild-processed-date"));
+        LocalDate guildProcessed = readDate(yaml, "last-guild-processed-date");
         if (guildProcessed != null) {
             state.setLastGuildProcessedDate(guildProcessed);
         }
@@ -134,17 +139,21 @@ public final class YamlDailyRewardsStorage implements DailyRewardsBackend {
             }
 
             if (section.contains("current-streak")
+                    || section.contains("streak")
                     || section.contains("longest-streak")
                     || section.contains("last-processed-date")
                     || section.contains("pending-reward-id")
                     || section.contains("streak-seasonal-keys")
                     || section.contains("referral-milestone-claimed")) {
+                int currentStreak = section.contains("current-streak")
+                        ? section.getInt("current-streak", 0)
+                        : section.getInt("streak", 0);
                 record.loadRewardFields(
                         name,
-                        section.getInt("current-streak", 0),
+                        currentStreak,
                         section.getInt("longest-streak", 0),
-                        parseDate(section.getString("last-processed-date")),
-                        parseDate(section.getString("last-qualified-date")),
+                        readDate(section, "last-processed-date"),
+                        readDate(section, "last-qualified-date"),
                         section.getString("pending-reward-id"),
                         section.getBoolean("reward-attempted", false),
                         section.getBoolean("referral-milestone-claimed", false),
@@ -165,7 +174,9 @@ public final class YamlDailyRewardsStorage implements DailyRewardsBackend {
 
                 Set<Integer> claimedReferral = new TreeSet<>(section.getIntegerList("claimed-referral-milestones"));
                 if (claimedReferral.isEmpty() && record.isReferralMilestoneClaimed()) {
-                    int legacyReq = Math.max(1, plugin.getConfig().getInt("referrals.required-qualified-referrals", 10));
+                    int legacyReq = plugin != null
+                            ? Math.max(1, plugin.getConfig().getInt("referrals.required-qualified-referrals", 10))
+                            : 10;
                     claimedReferral.add(legacyReq);
                 }
                 if (!claimedReferral.isEmpty()) {
@@ -221,8 +232,8 @@ public final class YamlDailyRewardsStorage implements DailyRewardsBackend {
                         gName,
                         gSec.getInt("current-streak", 0),
                         gSec.getInt("longest-streak", 0),
-                        parseDate(gSec.getString("last-processed-date")),
-                        parseDate(gSec.getString("last-qualified-date")),
+                        readDate(gSec, "last-processed-date"),
+                        readDate(gSec, "last-qualified-date"),
                         gSec.getInt("last-qualified-members", 0),
                         gSec.getInt("total-rewards-granted", 0),
                         new TreeSet<>(gSec.getIntegerList("claimed-streak-milestones")),
@@ -363,22 +374,47 @@ public final class YamlDailyRewardsStorage implements DailyRewardsBackend {
     }
 
     private boolean hasInvalidDate(ConfigurationSection section, String key) {
+        if (!section.contains(key)) {
+            return false;
+        }
+        Object raw = section.get(key);
+        if (raw == null || raw instanceof java.util.Date) {
+            return false;
+        }
         String value = section.getString(key);
         return value != null && !value.isBlank() && parseDate(value) == null;
+    }
+
+    private LocalDate readDate(ConfigurationSection section, String key) {
+        Object raw = section.get(key);
+        if (raw instanceof java.util.Date date) {
+            return Instant.ofEpochMilli(date.getTime()).atZone(ZoneOffset.UTC).toLocalDate();
+        }
+        return parseDate(section.getString(key));
     }
 
     private String dateString(LocalDate date) {
         return date == null ? null : date.toString();
     }
 
+    private static final DateTimeFormatter YAML_DATE_TO_STRING =
+            DateTimeFormatter.ofPattern("EEE MMM dd HH:mm:ss zzz yyyy", Locale.ENGLISH);
+
     private LocalDate parseDate(String value) {
         if (value == null || value.isBlank()) {
             return null;
         }
+        String trimmed = value.trim();
         try {
-            return LocalDate.parse(value);
+            return LocalDate.parse(trimmed);
         } catch (DateTimeParseException exception) {
-            return null;
+            try {
+                return ZonedDateTime.parse(trimmed, YAML_DATE_TO_STRING)
+                        .withZoneSameInstant(ZoneOffset.UTC)
+                        .toLocalDate();
+            } catch (DateTimeParseException ignored) {
+                return null;
+            }
         }
     }
 }

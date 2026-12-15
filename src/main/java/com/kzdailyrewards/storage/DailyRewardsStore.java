@@ -2,12 +2,9 @@ package com.kzdailyrewards.storage;
 
 import com.kzdailyrewards.model.PlayerRecord;
 import com.kzdailyrewards.model.PluginState;
-import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.io.File;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.time.LocalDate;
 import java.util.Collection;
 import java.util.Set;
@@ -20,8 +17,6 @@ public final class DailyRewardsStore {
 
     private final JavaPlugin plugin;
     private final File unifiedYamlFile;
-    private final File legacyDailyYaml;
-    private final File legacyRewardsYaml;
     private final ReentrantLock ioLock = new ReentrantLock();
     private final AtomicBoolean saveDirty = new AtomicBoolean(false);
     private final AtomicBoolean saveRunning = new AtomicBoolean(false);
@@ -34,8 +29,6 @@ public final class DailyRewardsStore {
     public DailyRewardsStore(JavaPlugin plugin) {
         this.plugin = plugin;
         this.unifiedYamlFile = new File(plugin.getDataFolder(), "kzdailyrewards-data.yml");
-        this.legacyDailyYaml = new File(plugin.getDataFolder(), "data.yml");
-        this.legacyRewardsYaml = new File(plugin.getDataFolder(), "streak-data.yml");
     }
 
     public boolean load() {
@@ -72,46 +65,32 @@ public final class DailyRewardsStore {
                 return false;
             }
 
-            if (storageType != StorageType.YAML
-                    && loadedState.getPlayers().isEmpty()
-                    && loadedState.getTrackingStartDate() == null
-                    && (legacyDailyYaml.exists() || legacyRewardsYaml.exists() || unifiedYamlFile.exists())) {
-                try {
-                    YamlDailyRewardsStorage helper = new YamlDailyRewardsStorage(plugin, unifiedYamlFile);
-                    if (legacyDailyYaml.exists()) {
-                        YamlConfiguration dailyYaml = new YamlConfiguration();
-                        dailyYaml.loadFromString(Files.readString(legacyDailyYaml.toPath(), StandardCharsets.UTF_8));
-                        helper.mergeInto(dailyYaml, loadedState);
-                    }
-                    if (legacyRewardsYaml.exists()) {
-                        YamlConfiguration rewardsYaml = new YamlConfiguration();
-                        rewardsYaml.loadFromString(Files.readString(legacyRewardsYaml.toPath(), StandardCharsets.UTF_8));
-                        helper.mergeInto(rewardsYaml, loadedState);
-                    }
-                    if (unifiedYamlFile.exists()) {
-                        YamlConfiguration unifiedYaml = new YamlConfiguration();
-                        unifiedYaml.loadFromString(Files.readString(unifiedYamlFile.toPath(), StandardCharsets.UTF_8));
-                        helper.mergeInto(unifiedYaml, loadedState);
-                    }
-                    if (!loadedState.getPlayers().isEmpty() || loadedState.getTrackingStartDate() != null) {
-                        for (PlayerRecord record : loadedState.getPlayers().values()) {
-                            record.markDirty();
-                        }
-                        backend.save(loadedState);
-                        plugin.getLogger().info(
-                                "Migrated " + loadedState.getPlayers().size()
-                                        + " player(s) from legacy YAML into " + storageType + "."
-                        );
-                    }
-                } catch (Exception exception) {
-                    plugin.getLogger().log(
-                            Level.SEVERE,
-                            "Failed to migrate legacy YAML data into " + storageType + ".",
-                            exception
+            File activeDataFile = activeFileFor(storageType);
+            try {
+                LegacyDataMigrator.MigrationResult migration = LegacyDataMigrator.migrateIfNeeded(
+                        plugin,
+                        plugin.getDataFolder(),
+                        storageType,
+                        activeDataFile,
+                        loadedState
+                );
+                if (migration.migratedAny()) {
+                    backend.save(loadedState);
+                    LegacyDataMigrator.writeMarker(plugin.getDataFolder(), migration);
+                    plugin.getLogger().info(
+                            "Migrated " + migration.playersImported() + " player(s) and "
+                                    + migration.guildsImported() + " guild(s) from ["
+                                    + String.join(", ", migration.sourcesUsed()) + "] into " + storageType + "."
                     );
-                    closeBackend();
-                    return false;
                 }
+            } catch (Exception exception) {
+                plugin.getLogger().log(
+                        Level.SEVERE,
+                        "Failed to migrate legacy data into " + storageType + ".",
+                        exception
+                );
+                closeBackend();
+                return false;
             }
 
             state.getPlayers().clear();
@@ -267,6 +246,17 @@ public final class DailyRewardsStore {
         } finally {
             ioLock.unlock();
         }
+    }
+
+    private File activeFileFor(StorageType type) {
+        if (type == StorageType.YAML) {
+            return unifiedYamlFile;
+        }
+        if (type == StorageType.SQLITE) {
+            String sqliteName = plugin.getConfig().getString("database.sqlite.file", "kzdailyrewards.db");
+            return new File(plugin.getDataFolder(), sqliteName);
+        }
+        return null;
     }
 
     private void closeBackend() {
