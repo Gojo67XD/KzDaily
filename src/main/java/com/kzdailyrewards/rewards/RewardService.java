@@ -551,26 +551,40 @@ public final class RewardService {
     }
 
     public void deliverQueuedRewards(Player player) {
+        deliverQueuedRewards(player, null);
+    }
+
+    public void deliverQueuedRewards(Player player, java.util.function.IntConsumer callback) {
         UUID uuid = player.getUniqueId();
         String playerName = player.getName();
         plugin.getServer().getAsyncScheduler().runNow(plugin, task -> {
             if (!runningCheck.getAsBoolean() || !isPlayerOnline(uuid)) {
+                if (callback != null) {
+                    callback.accept(0);
+                }
                 return;
             }
 
-            PlayerRecord record = store.isSyncOnJoinQuit()
+            PlayerRecord record = (callback != null || store.isSyncOnJoinQuit())
                     ? store.reloadPlayer(uuid)
                     : state.getPlayers().get(uuid);
             if (record == null) {
+                if (callback != null) {
+                    callback.accept(0);
+                }
                 return;
             }
 
             List<QueuedReward> pending = record.getQueuedRewards();
             if (pending.isEmpty()) {
+                if (callback != null) {
+                    callback.accept(0);
+                }
                 return;
             }
 
             boolean keyUpdated = false;
+            int delivered = 0;
             for (QueuedReward queued : pending) {
                 if (!runningCheck.getAsBoolean() || !isPlayerOnline(uuid)) {
                     break;
@@ -612,6 +626,7 @@ public final class RewardService {
                         continue;
                     }
 
+                    delivered++;
                     synchronized (record) {
                         record.removeQueuedReward(queued.claimId());
                         if (queued.countAsSeasonalKey()) {
@@ -644,6 +659,9 @@ public final class RewardService {
 
             if (keyUpdated) {
                 store.savePlayerNow(uuid);
+            }
+            if (callback != null) {
+                callback.accept(delivered);
             }
         });
     }

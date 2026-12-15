@@ -268,6 +268,15 @@ public final class MongoDailyRewardsStorage implements DailyRewardsBackend {
     }
 
     @Override
+    public Optional<PlayerRecord> findPlayerByName(String name) {
+        if (name == null || name.isBlank()) {
+            return Optional.empty();
+        }
+        String pattern = "^" + java.util.regex.Pattern.quote(name.trim()) + "$";
+        return Optional.ofNullable(playerFromDoc(playersCollection.find(Filters.regex("name", pattern, "i")).first()));
+    }
+
+    @Override
     public Optional<GuildRecord> loadGuild(long guildId) {
         if (guildId <= 0L) {
             return Optional.empty();

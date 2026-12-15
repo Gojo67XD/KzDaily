@@ -16,6 +16,8 @@ public interface DailyRewardsBackend {
 
     Optional<PlayerRecord> loadPlayer(UUID uuid) throws Exception;
 
+    Optional<PlayerRecord> findPlayerByName(String name) throws Exception;
+
     Optional<GuildRecord> loadGuild(long guildId) throws Exception;
 
     void save(PluginState state) throws Exception;

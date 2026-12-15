@@ -152,3 +152,6 @@ permissions:
   kzdailyrewards.command.admin.reload:
     description: Reload config.yml and rewards.yml.
     default: op
+  kzdailyrewards.bypass.afk:
+    description: Bypass daily playtime AFK pause timeout (also grants LuckPerms afk_bypass context).
+    default: false

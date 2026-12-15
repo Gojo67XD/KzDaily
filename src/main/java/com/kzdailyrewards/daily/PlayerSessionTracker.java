@@ -23,6 +23,8 @@ import java.util.concurrent.TimeUnit;
 
 public final class PlayerSessionTracker {
 
+    public static final String AFK_BYPASS_PERMISSION = "kzdailyrewards.bypass.afk";
+
     private final JavaPlugin plugin;
     private final DailyRewardsStore store;
     private volatile ZoneId zone;
@@ -42,16 +44,25 @@ public final class PlayerSessionTracker {
         private long lastAccountedSecond;
         private volatile long lastActivitySecond;
         private volatile boolean excluded;
+        private volatile boolean afkBypass;
         private long totalActiveSeconds;
         private long scheduledTicks;
         private ScheduledTask task;
 
-        private Session(Player player, PlayerRecord record, long now, boolean excluded, long scheduledTicks) {
+        private Session(
+                Player player,
+                PlayerRecord record,
+                long now,
+                boolean excluded,
+                boolean afkBypass,
+                long scheduledTicks
+        ) {
             this.player = player;
             this.record = record;
             this.lastAccountedSecond = now;
             this.lastActivitySecond = now;
             this.excluded = excluded;
+            this.afkBypass = afkBypass;
             this.scheduledTicks = scheduledTicks;
         }
     }
@@ -136,6 +147,7 @@ public final class PlayerSessionTracker {
                     long now = currentSecond();
                     accountUntil(session, now);
                     session.excluded = isPlayerExcludedOnEntityThread(player, player.getGameMode());
+                    session.afkBypass = player.hasPermission(AFK_BYPASS_PERMISSION);
                     if (session.scheduledTicks != targetTicks) {
                         if (session.task != null) {
                             session.task.cancel();
@@ -159,9 +171,10 @@ public final class PlayerSessionTracker {
         long now = currentSecond();
         PlayerRecord record = store.getOrCreate(uuid, player.getName());
         boolean initiallyExcluded = isPlayerExcludedOnEntityThread(player, player.getGameMode());
+        boolean bypassAfk = player.hasPermission(AFK_BYPASS_PERMISSION);
         long ticks = this.tickIntervalTicks;
 
-        Session newSession = new Session(player, record, now, initiallyExcluded, ticks);
+        Session newSession = new Session(player, record, now, initiallyExcluded, bypassAfk, ticks);
         Session oldSession = sessions.put(uuid, newSession);
         if (oldSession != null && oldSession.task != null) {
             oldSession.task.cancel();
@@ -215,6 +228,7 @@ public final class PlayerSessionTracker {
             long now = currentSecond();
             accountUntil(session, now);
             session.excluded = isPlayerExcludedOnEntityThread(player, effectiveGameMode);
+            session.afkBypass = player.hasPermission(AFK_BYPASS_PERMISSION);
             session.lastActivitySecond = now;
         }
     }
@@ -225,6 +239,7 @@ public final class PlayerSessionTracker {
                 return;
             }
             session.excluded = isPlayerExcludedOnEntityThread(session.player, session.player.getGameMode());
+            session.afkBypass = session.player.hasPermission(AFK_BYPASS_PERMISSION);
             accountUntil(session, currentSecond());
             checkQualificationNotification(session);
         }
@@ -252,11 +267,12 @@ public final class PlayerSessionTracker {
             return;
         }
 
+        long effectiveAfkTimeout = session.afkBypass ? 0L : afkTimeoutSeconds;
         Map<LocalDate, Long> credited = EligibleTimeCalculator.splitEligibleSeconds(
                 session.lastAccountedSecond,
                 now,
                 session.lastActivitySecond,
-                afkTimeoutSeconds,
+                effectiveAfkTimeout,
                 zone
         );
 
@@ -379,8 +395,15 @@ public final class PlayerSessionTracker {
         }
 
         synchronized (session) {
-            return !session.excluded && currentSecond() >= session.lastActivitySecond + afkTimeoutSeconds;
+            return !session.excluded
+                    && !session.afkBypass
+                    && currentSecond() >= session.lastActivitySecond + afkTimeoutSeconds;
         }
+    }
+
+    public boolean hasAfkBypass(UUID uuid) {
+        Session session = sessions.get(uuid);
+        return session != null && session.afkBypass;
     }
 
     public boolean isExcluded(UUID uuid) {

@@ -534,6 +534,30 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
     }
 
     @Override
+    public Optional<PlayerRecord> findPlayerByName(String name) throws SQLException {
+        if (name == null || name.isBlank()) {
+            return Optional.empty();
+        }
+        String finalMod = type == StorageType.CLICKHOUSE ? " FINAL" : "";
+        String lower = name.trim().toLowerCase(java.util.Locale.ROOT);
+        UUID matchedUuid = null;
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(
+                     "SELECT uuid FROM " + playersTable + finalMod + " WHERE LOWER(name) = ? LIMIT 1")) {
+            stmt.setString(1, lower);
+            try (ResultSet rs = stmt.executeQuery()) {
+                if (rs.next()) {
+                    try {
+                        matchedUuid = UUID.fromString(rs.getString("uuid"));
+                    } catch (IllegalArgumentException ignored) {
+                    }
+                }
+            }
+        }
+        return matchedUuid == null ? Optional.empty() : loadPlayer(matchedUuid);
+    }
+
+    @Override
     public Optional<GuildRecord> loadGuild(long guildId) throws SQLException {
         if (guildId <= 0L) {
             return Optional.empty();

@@ -106,6 +106,7 @@ public final class KzDailyRewardsExpansion extends PlaceholderExpansion {
             case "qualify" -> todaySeconds >= requiredSeconds ? "Qualified" : "Not Qualified";
             case "qualified" -> Boolean.toString(todaySeconds >= requiredSeconds);
             case "afk" -> Boolean.toString(plugin.getTracker().isAfk(uuid));
+            case "afk_bypass" -> Boolean.toString(plugin.getTracker().hasAfkBypass(uuid));
             case "total_days_tracked" -> Integer.toString(plugin.getStore().getTrackedDates(uuid).size());
             case "timezone" -> plugin.getTracker().getZoneId().getId();
 

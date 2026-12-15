@@ -385,6 +385,20 @@ public final class YamlDailyRewardsStorage implements DailyRewardsBackend {
     }
 
     @Override
+    public Optional<PlayerRecord> findPlayerByName(String name) throws IOException, InvalidConfigurationException {
+        if (name == null || name.isBlank()) {
+            return Optional.empty();
+        }
+        String trimmed = name.trim();
+        for (PlayerRecord record : load().getPlayers().values()) {
+            if (!record.getName().isBlank() && record.getName().equalsIgnoreCase(trimmed)) {
+                return Optional.of(record);
+            }
+        }
+        return Optional.empty();
+    }
+
+    @Override
     public Optional<GuildRecord> loadGuild(long guildId) throws IOException, InvalidConfigurationException {
         return Optional.ofNullable(load().getGuilds().get(guildId));
     }

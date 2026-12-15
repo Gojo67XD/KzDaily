@@ -65,6 +65,7 @@ public final class LuckPermsHook {
         public void calculate(Player target, ContextConsumer consumer) {
             boolean qualifiedToday = plugin.getTracker().isQualifiedToday(target.getUniqueId());
             boolean afk = plugin.getTracker().isAfk(target.getUniqueId());
+            boolean afkBypass = plugin.getTracker().hasAfkBypass(target.getUniqueId());
             int streak = plugin.getRewardsManager().getCurrentStreakIncludingToday(target.getUniqueId());
 
             String tier = streak >= 30 ? "30+"
@@ -76,6 +77,7 @@ public final class LuckPermsHook {
 
             consumer.accept("kzdailyrewards:qualified_today", Boolean.toString(qualifiedToday));
             consumer.accept("kzdailyrewards:afk", Boolean.toString(afk));
+            consumer.accept("kzdailyrewards:afk_bypass", Boolean.toString(afkBypass));
             consumer.accept("kzdailyrewards:streak_tier", tier);
 
             BMCGuildsHook guildsHook = plugin.getGuildsHook();
@@ -113,6 +115,8 @@ public final class LuckPermsHook {
                     .add("kzdailyrewards:qualified_today", "false")
                     .add("kzdailyrewards:afk", "true")
                     .add("kzdailyrewards:afk", "false")
+                    .add("kzdailyrewards:afk_bypass", "true")
+                    .add("kzdailyrewards:afk_bypass", "false")
                     .add("kzdailyrewards:streak_tier", "0")
                     .add("kzdailyrewards:streak_tier", "1+")
                     .add("kzdailyrewards:streak_tier", "3+")

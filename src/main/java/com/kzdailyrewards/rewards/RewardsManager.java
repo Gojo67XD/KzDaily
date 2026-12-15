@@ -399,6 +399,14 @@ public final class RewardsManager {
         }
     }
 
+    public void deliverQueuedRewards(Player player, java.util.function.IntConsumer callback) {
+        if (store.isLoaded() && isRunning()) {
+            rewardService.deliverQueuedRewards(player, callback);
+        } else if (callback != null) {
+            callback.accept(0);
+        }
+    }
+
     public int getCycleTarget() {
         return rewardConfig.getCycleDays();
     }

@@ -80,4 +80,22 @@ class EligibleTimeCalculatorTest {
 
         assertEquals(10L, result.get(LocalDate.of(2026, 10, 22)));
     }
+
+    @Test
+    void afkBypassAccountsFullElapsedTimeAcrossMidnight() {
+        long start = Instant.parse("2026-10-22T23:55:00Z").getEpochSecond();
+        long now = start + 600L; // 10 minutes idle, half before midnight, half after
+
+        // Normal player stops after 300s (at 00:00:00Z); AFK bypass uses timeout 0 -> full 600s
+        Map<LocalDate, Long> normal = EligibleTimeCalculator.splitEligibleSeconds(
+                start, now, start, 300L, UTC
+        );
+        Map<LocalDate, Long> bypassed = EligibleTimeCalculator.splitEligibleSeconds(
+                start, now, start, 0L, UTC
+        );
+
+        assertEquals(300L, normal.values().stream().mapToLong(Long::longValue).sum());
+        assertEquals(300L, bypassed.get(LocalDate.of(2026, 10, 22)));
+        assertEquals(300L, bypassed.get(LocalDate.of(2026, 10, 23)));
+    }
 }

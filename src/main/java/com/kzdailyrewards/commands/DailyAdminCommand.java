@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 public final class DailyAdminCommand implements TabExecutor {
 
@@ -112,34 +113,39 @@ public final class DailyAdminCommand implements TabExecutor {
             return true;
         }
 
-        UUID uuid = findTrackedPlayer(args[1]);
-        if (uuid == null) {
-            sender.sendMessage("§cNo tracked record found for '" + args[1] + "'.");
-            return true;
-        }
+        resolvePlayerAsync(args[1], record -> {
+            if (record == null) {
+                sendOnSenderThread(sender, "§cNo tracked record found for '" + args[1] + "'.");
+                return;
+            }
+            UUID uuid = record.getUuid();
+            long todaySeconds = plugin.getTracker().getTodaySeconds(uuid);
+            long sessionSeconds = plugin.getTracker().getSessionSeconds(uuid);
+            boolean afk = plugin.getTracker().isAfk(uuid);
+            boolean afkBypass = plugin.getTracker().hasAfkBypass(uuid);
+            RewardsManager rewards = plugin.getRewardsManager();
+            String name = record.getName().isBlank() ? args[1] : record.getName();
 
-        long todaySeconds = plugin.getTracker().getTodaySeconds(uuid);
-        long sessionSeconds = plugin.getTracker().getSessionSeconds(uuid);
-        boolean afk = plugin.getTracker().isAfk(uuid);
-        RewardsManager rewards = plugin.getRewardsManager();
-        String name = plugin.getStore().getLastKnownName(uuid);
-
-        sender.sendMessage("§8§m--------------------------------");
-        sender.sendMessage("§b§lKzDailyRewards Admin §7» §f" + (name == null ? args[1] : name));
-        sender.sendMessage("§7Today eligible: §a" + formatTime(todaySeconds)
-                + " §7(AFK: " + (afk ? "§cYes" : "§aNo") + "§7)");
-        sender.sendMessage("§7Current session: §f" + formatTime(sessionSeconds));
-        sender.sendMessage("§7Streak: §6" + rewards.getCurrentStreakIncludingToday(uuid)
-                + "§7/§e" + rewards.getCycleTarget()
-                + " §7(saved: §f" + rewards.getCurrentStreak(uuid)
-                + "§7, longest: §f" + rewards.getLongestStreak(uuid) + "§7)");
-        sender.sendMessage("§7Lifetime totals: §a" + rewards.getTotalQualifiedDays(uuid) + " qualified days"
-                + " §7| §e" + rewards.getCompletedStreakCycles(uuid) + " cycles"
-                + " §7| §b" + rewards.getTotalRewardsClaimed(uuid) + " rewards");
-        sender.sendMessage("§7Seasonal keys: §e" + rewards.getStreakSeasonalKeys(uuid)
-                + " streak§7, §a" + rewards.getReferralSeasonalKeys(uuid) + " referral");
-        sender.sendMessage("§7Queued rewards: §f" + rewards.getQueuedRewardCount(uuid));
-        sender.sendMessage("§8§m--------------------------------");
+            sendOnSenderThread(sender, () -> {
+                sender.sendMessage("§8§m--------------------------------");
+                sender.sendMessage("§b§lKzDailyRewards Admin §7» §f" + name);
+                sender.sendMessage("§7Today eligible: §a" + formatTime(todaySeconds)
+                        + " §7(AFK: " + (afk ? "§cYes" : "§aNo")
+                        + (afkBypass ? " §b[Bypass]" : "") + "§7)");
+                sender.sendMessage("§7Current session: §f" + formatTime(sessionSeconds));
+                sender.sendMessage("§7Streak: §6" + rewards.getCurrentStreakIncludingToday(uuid)
+                        + "§7/§e" + rewards.getCycleTarget()
+                        + " §7(saved: §f" + rewards.getCurrentStreak(uuid)
+                        + "§7, longest: §f" + rewards.getLongestStreak(uuid) + "§7)");
+                sender.sendMessage("§7Lifetime totals: §a" + rewards.getTotalQualifiedDays(uuid) + " qualified days"
+                        + " §7| §e" + rewards.getCompletedStreakCycles(uuid) + " cycles"
+                        + " §7| §b" + rewards.getTotalRewardsClaimed(uuid) + " rewards");
+                sender.sendMessage("§7Seasonal keys: §e" + rewards.getStreakSeasonalKeys(uuid)
+                        + " streak§7, §a" + rewards.getReferralSeasonalKeys(uuid) + " referral");
+                sender.sendMessage("§7Queued rewards: §f" + rewards.getQueuedRewardCount(uuid));
+                sender.sendMessage("§8§m--------------------------------");
+            });
+        });
         return true;
     }
 
@@ -157,40 +163,49 @@ public final class DailyAdminCommand implements TabExecutor {
             return true;
         }
 
-        UUID uuid = findTrackedPlayer(args[1]);
-        if (uuid == null) {
-            sender.sendMessage("§cNo tracked record found for '" + args[1] + "'.");
-            return true;
-        }
+        resolvePlayerAsync(args[1], record -> {
+            if (record == null) {
+                sendOnSenderThread(sender, "§cNo tracked record found for '" + args[1] + "'.");
+                return;
+            }
+            UUID uuid = record.getUuid();
+            long seconds = plugin.getTracker().getSeconds(uuid, date);
+            long required = plugin.getTracker().getRequiredDailySeconds();
+            String displayName = record.getName().isBlank() ? args[1] : record.getName();
 
-        long seconds = plugin.getTracker().getSeconds(uuid, date);
-        long required = plugin.getTracker().getRequiredDailySeconds();
-
-        sender.sendMessage("§8§m--------------------------------");
-        sender.sendMessage("§b§lPlaytime Diagnostic §7» §f" + plugin.getStore().getLastKnownName(uuid));
-        sender.sendMessage("§7Date: §f" + date);
-        sender.sendMessage("§7Eligible time: §f" + seconds + "s (" + formatTime(seconds) + ")");
-        sender.sendMessage("§7Required: §f" + required + "s (" + formatTime(required) + ")");
-        sender.sendMessage(seconds >= required ? "§aStatus: QUALIFIED" : "§cStatus: NOT QUALIFIED");
-        sender.sendMessage("§8§m--------------------------------");
+            sendOnSenderThread(sender, () -> {
+                sender.sendMessage("§8§m--------------------------------");
+                sender.sendMessage("§b§lPlaytime Diagnostic §7» §f" + displayName);
+                sender.sendMessage("§7Date: §f" + date);
+                sender.sendMessage("§7Eligible time: §f" + seconds + "s (" + formatTime(seconds) + ")");
+                sender.sendMessage("§7Required: §f" + required + "s (" + formatTime(required) + ")");
+                sender.sendMessage(seconds >= required ? "§aStatus: QUALIFIED" : "§cStatus: NOT QUALIFIED");
+                sender.sendMessage("§8§m--------------------------------");
+            });
+        });
         return true;
     }
 
     private boolean handlePending(CommandSender sender) {
-        List<RewardsManager.PendingClaim> claims = plugin.getRewardsManager().getPendingClaims();
-        sender.sendMessage("§8§m--------------------------------");
-        sender.sendMessage("§b§lKzDailyRewards §7» §fPending Reward Claims");
-        if (claims.isEmpty()) {
-            sender.sendMessage("§aNo pending reward claims.");
-            sender.sendMessage("§8§m--------------------------------");
-            return true;
-        }
-        for (RewardsManager.PendingClaim claim : claims) {
-            sender.sendMessage("§f" + claim.playerName() + " §8(" + claim.uuid() + ")");
-            sender.sendMessage("  §7Reward ID: §f" + claim.rewardId());
-            sender.sendMessage("  §7Attempted: " + (claim.attempted() ? "§eYes (use /dailyadmin resolve)" : "§aNo"));
-        }
-        sender.sendMessage("§8§m--------------------------------");
+        plugin.getServer().getAsyncScheduler().runNow(plugin, task -> {
+            plugin.getStore().refreshStateFromBackend();
+            List<RewardsManager.PendingClaim> claims = plugin.getRewardsManager().getPendingClaims();
+            sendOnSenderThread(sender, () -> {
+                sender.sendMessage("§8§m--------------------------------");
+                sender.sendMessage("§b§lKzDailyRewards §7» §fPending Reward Claims");
+                if (claims.isEmpty()) {
+                    sender.sendMessage("§aNo pending reward claims.");
+                    sender.sendMessage("§8§m--------------------------------");
+                    return;
+                }
+                for (RewardsManager.PendingClaim claim : claims) {
+                    sender.sendMessage("§f" + claim.playerName() + " §8(" + claim.uuid() + ")");
+                    sender.sendMessage("  §7Reward ID: §f" + claim.rewardId());
+                    sender.sendMessage("  §7Attempted: " + (claim.attempted() ? "§eYes (use /dailyadmin resolve)" : "§aNo"));
+                }
+                sender.sendMessage("§8§m--------------------------------");
+            });
+        });
         return true;
     }
 
@@ -199,27 +214,27 @@ public final class DailyAdminCommand implements TabExecutor {
             sender.sendMessage("§cUsage: /dailyadmin resolve <player>");
             return true;
         }
-        UUID uuid = findTrackedPlayer(args[1]);
-        if (uuid == null) {
-            sender.sendMessage("§cNo tracked record found for '" + args[1] + "'.");
-            return true;
-        }
-        if (plugin.getRewardsManager().resolvePendingClaim(uuid)) {
-            sender.sendMessage("§aCleared pending reward claim for §f" + args[1] + "§a.");
-        } else {
-            sender.sendMessage("§eNo pending reward claim found for §f" + args[1] + "§e.");
-        }
+        resolvePlayerAsync(args[1], record -> {
+            if (record == null) {
+                sendOnSenderThread(sender, "§cNo tracked record found for '" + args[1] + "'.");
+                return;
+            }
+            UUID uuid = record.getUuid();
+            String displayName = record.getName().isBlank() ? args[1] : record.getName();
+            boolean resolved = plugin.getRewardsManager().resolvePendingClaim(uuid);
+            if (resolved) {
+                plugin.getStore().savePlayerNow(uuid);
+                sendOnSenderThread(sender, "§aCleared pending reward claim for §f" + displayName + "§a.");
+            } else {
+                sendOnSenderThread(sender, "§eNo pending reward claim found for §f" + displayName + "§e.");
+            }
+        });
         return true;
     }
 
     private boolean handleSetStreak(CommandSender sender, String[] args) {
         if (args.length < 3) {
             sender.sendMessage("§cUsage: /dailyadmin setstreak <player> <days>");
-            return true;
-        }
-        UUID uuid = findTrackedPlayer(args[1]);
-        if (uuid == null) {
-            sender.sendMessage("§cNo tracked record found for '" + args[1] + "'.");
             return true;
         }
         int days;
@@ -229,19 +244,23 @@ public final class DailyAdminCommand implements TabExecutor {
             sender.sendMessage("§cInvalid number: " + args[2]);
             return true;
         }
-        plugin.getRewardsManager().setStreak(uuid, days);
-        sender.sendMessage("§aSet §f" + args[1] + "§a's streak to §e" + Math.max(0, days) + " §adays.");
+        resolvePlayerAsync(args[1], record -> {
+            if (record == null) {
+                sendOnSenderThread(sender, "§cNo tracked record found for '" + args[1] + "'.");
+                return;
+            }
+            UUID uuid = record.getUuid();
+            String displayName = record.getName().isBlank() ? args[1] : record.getName();
+            plugin.getRewardsManager().setStreak(uuid, days);
+            plugin.getStore().savePlayerNow(uuid);
+            sendOnSenderThread(sender, "§aSet §f" + displayName + "§a's streak to §e" + Math.max(0, days) + " §adays.");
+        });
         return true;
     }
 
     private boolean handleAddStreak(CommandSender sender, String[] args) {
         if (args.length < 3) {
             sender.sendMessage("§cUsage: /dailyadmin addstreak <player> <days>");
-            return true;
-        }
-        UUID uuid = findTrackedPlayer(args[1]);
-        if (uuid == null) {
-            sender.sendMessage("§cNo tracked record found for '" + args[1] + "'.");
             return true;
         }
         int delta;
@@ -251,8 +270,17 @@ public final class DailyAdminCommand implements TabExecutor {
             sender.sendMessage("§cInvalid number: " + args[2]);
             return true;
         }
-        int updated = plugin.getRewardsManager().addStreak(uuid, delta);
-        sender.sendMessage("§aUpdated §f" + args[1] + "§a's streak to §e" + updated + " §adays.");
+        resolvePlayerAsync(args[1], record -> {
+            if (record == null) {
+                sendOnSenderThread(sender, "§cNo tracked record found for '" + args[1] + "'.");
+                return;
+            }
+            UUID uuid = record.getUuid();
+            String displayName = record.getName().isBlank() ? args[1] : record.getName();
+            int updated = plugin.getRewardsManager().addStreak(uuid, delta);
+            plugin.getStore().savePlayerNow(uuid);
+            sendOnSenderThread(sender, "§aUpdated §f" + displayName + "§a's streak to §e" + updated + " §adays.");
+        });
         return true;
     }
 
@@ -261,24 +289,23 @@ public final class DailyAdminCommand implements TabExecutor {
             sender.sendMessage("§cUsage: /dailyadmin resetstreak <player>");
             return true;
         }
-        UUID uuid = findTrackedPlayer(args[1]);
-        if (uuid == null) {
-            sender.sendMessage("§cNo tracked record found for '" + args[1] + "'.");
-            return true;
-        }
-        plugin.getRewardsManager().resetStreak(uuid);
-        sender.sendMessage("§eReset streak and cycle milestones for §f" + args[1] + "§e.");
+        resolvePlayerAsync(args[1], record -> {
+            if (record == null) {
+                sendOnSenderThread(sender, "§cNo tracked record found for '" + args[1] + "'.");
+                return;
+            }
+            UUID uuid = record.getUuid();
+            String displayName = record.getName().isBlank() ? args[1] : record.getName();
+            plugin.getRewardsManager().resetStreak(uuid);
+            plugin.getStore().savePlayerNow(uuid);
+            sendOnSenderThread(sender, "§eReset streak and cycle milestones for §f" + displayName + "§e.");
+        });
         return true;
     }
 
     private boolean handleAddTime(CommandSender sender, String[] args) {
         if (args.length < 3) {
             sender.sendMessage("§cUsage: /dailyadmin addtime <player> <minutes>");
-            return true;
-        }
-        UUID uuid = findTrackedPlayer(args[1]);
-        if (uuid == null) {
-            sender.sendMessage("§cNo tracked record found for '" + args[1] + "'.");
             return true;
         }
         long minutes;
@@ -292,9 +319,18 @@ public final class DailyAdminCommand implements TabExecutor {
             sender.sendMessage("§cMinutes must be > 0.");
             return true;
         }
-        LocalDate today = LocalDate.now(plugin.getTracker().getZoneId());
-        plugin.getTracker().addSeconds(uuid, today, minutes * 60L);
-        sender.sendMessage("§aAdded §e" + minutes + "m §aeligible playtime for §f" + args[1] + " §atoday.");
+        resolvePlayerAsync(args[1], record -> {
+            if (record == null) {
+                sendOnSenderThread(sender, "§cNo tracked record found for '" + args[1] + "'.");
+                return;
+            }
+            UUID uuid = record.getUuid();
+            String displayName = record.getName().isBlank() ? args[1] : record.getName();
+            LocalDate today = LocalDate.now(plugin.getTracker().getZoneId());
+            plugin.getTracker().addSeconds(uuid, today, minutes * 60L);
+            plugin.getStore().savePlayerNow(uuid);
+            sendOnSenderThread(sender, "§aAdded §e" + minutes + "m §aeligible playtime for §f" + displayName + " §atoday.");
+        });
         return true;
     }
 
@@ -372,18 +408,21 @@ public final class DailyAdminCommand implements TabExecutor {
                 try {
                     long guildId = Long.parseLong(query);
                     if (!hook.isAvailable()) {
-                        GuildRecord local = plugin.getStore().getGuild(guildId);
-                        if (local == null) {
-                            sender.sendMessage("§cNo stored record for guild #" + guildId + ".");
-                        } else {
-                            sendGuildAdminDetails(sender, null, local);
-                        }
+                        plugin.getServer().getAsyncScheduler().runNow(plugin, t -> {
+                            GuildRecord local = plugin.getStore().reloadGuild(guildId);
+                            if (local == null) {
+                                sendOnSenderThread(sender, "§cNo stored record for guild #" + guildId + ".");
+                            } else {
+                                sendOnSenderThread(sender, () -> sendGuildAdminDetails(sender, null, local));
+                            }
+                        });
                         return true;
                     }
                     hook.fetchGuildSnapshot(guildId).thenAccept(opt -> {
                         if (opt.isPresent()) {
                             var snap = opt.get();
-                            sendOnSenderThread(sender, () -> sendGuildAdminDetails(sender, snap, plugin.getStore().getGuild(snap.guildId())));
+                            GuildRecord record = plugin.getStore().reloadGuild(snap.guildId());
+                            sendOnSenderThread(sender, () -> sendGuildAdminDetails(sender, snap, record));
                         } else {
                             sendOnSenderThread(sender, "§cGuild #" + guildId + " not found in BMCGuilds MySQL.");
                         }
@@ -400,7 +439,8 @@ public final class DailyAdminCommand implements TabExecutor {
                 hook.findGuildsByName(query).thenAccept(matches -> {
                     if (matches.size() == 1) {
                         var snap = matches.get(0);
-                        sendOnSenderThread(sender, () -> sendGuildAdminDetails(sender, snap, plugin.getStore().getGuild(snap.guildId())));
+                        GuildRecord record = plugin.getStore().reloadGuild(snap.guildId());
+                        sendOnSenderThread(sender, () -> sendGuildAdminDetails(sender, snap, record));
                     } else if (matches.size() > 1) {
                         sendOnSenderThread(sender, () -> {
                             sender.sendMessage("§eMultiple guilds share name '" + query + "'. Use unique guild ID:");
@@ -410,7 +450,12 @@ public final class DailyAdminCommand implements TabExecutor {
                             }
                         });
                     } else {
-                        UUID playerUuid = findTrackedPlayer(query);
+                        Player onlineTarget = plugin.getServer().getPlayerExact(query);
+                        PlayerRecord rec = onlineTarget != null
+                                ? plugin.getStore().reloadPlayer(onlineTarget.getUniqueId())
+                                : plugin.getStore().findOrReloadPlayerByName(query);
+                        UUID playerUuid = rec != null ? rec.getUuid()
+                                : (onlineTarget != null ? onlineTarget.getUniqueId() : null);
                         if (playerUuid == null) {
                             sendOnSenderThread(sender, "§cNo guild or tracked player found matching '" + query + "'.");
                             return;
@@ -420,7 +465,8 @@ public final class DailyAdminCommand implements TabExecutor {
                                 sendOnSenderThread(sender, "§cPlayer '" + query + "' is not in a guild.");
                             } else {
                                 var snap = opt.get().guild();
-                                sendOnSenderThread(sender, () -> sendGuildAdminDetails(sender, snap, plugin.getStore().getGuild(snap.guildId())));
+                                GuildRecord record = plugin.getStore().reloadGuild(snap.guildId());
+                                sendOnSenderThread(sender, () -> sendGuildAdminDetails(sender, snap, record));
                             }
                         });
                     }
@@ -441,8 +487,12 @@ public final class DailyAdminCommand implements TabExecutor {
                     sender.sendMessage("§cInvalid guildId or days.");
                     return true;
                 }
-                plugin.getRewardsManager().setGuildStreak(guildId, "Guild#" + guildId, days);
-                sender.sendMessage("§aSet streak for guild #" + guildId + " to §e" + Math.max(0, days) + " §adays.");
+                plugin.getServer().getAsyncScheduler().runNow(plugin, t -> {
+                    plugin.getStore().reloadGuild(guildId);
+                    plugin.getRewardsManager().setGuildStreak(guildId, "Guild#" + guildId, days);
+                    plugin.getStore().saveGuildNow(guildId);
+                    sendOnSenderThread(sender, "§aSet streak for guild #" + guildId + " to §e" + Math.max(0, days) + " §adays.");
+                });
                 return true;
             }
             case "resetstreak" -> {
@@ -457,11 +507,16 @@ public final class DailyAdminCommand implements TabExecutor {
                     sender.sendMessage("§cInvalid guildId.");
                     return true;
                 }
-                if (plugin.getRewardsManager().resetGuildStreak(guildId)) {
-                    sender.sendMessage("§eReset streak and claimed guild streak milestones for guild #" + guildId + ".");
-                } else {
-                    sender.sendMessage("§cNo guild record found for guild #" + guildId + ".");
-                }
+                plugin.getServer().getAsyncScheduler().runNow(plugin, t -> {
+                    plugin.getStore().reloadGuild(guildId);
+                    boolean reset = plugin.getRewardsManager().resetGuildStreak(guildId);
+                    if (reset) {
+                        plugin.getStore().saveGuildNow(guildId);
+                        sendOnSenderThread(sender, "§eReset streak and claimed guild streak milestones for guild #" + guildId + ".");
+                    } else {
+                        sendOnSenderThread(sender, "§cNo guild record found for guild #" + guildId + ".");
+                    }
+                });
                 return true;
             }
             default -> {
@@ -504,15 +559,17 @@ public final class DailyAdminCommand implements TabExecutor {
     }
 
     private boolean handleReload(CommandSender sender) {
-        plugin.getRewardsManager().reload();
-        plugin.rescheduleSaveTask();
-        var config = plugin.getRewardsManager().getRewardConfig();
-        var guildCfg = plugin.getRewardsManager().getGuildRewardConfig();
-        sender.sendMessage("§aReloaded config.yml, rewards.yml (§f"
-                + config.getStreakRewards().size() + " streak§a, §f"
-                + config.getReferralRewards().size() + " referral§a), and rewards_guilds.yml (§f"
-                + guildCfg.getGuildStreakRewards().size() + " guild streak§a, §f"
-                + guildCfg.getSizeMilestones().size() + " guild size§a).");
+        plugin.getServer().getAsyncScheduler().runNow(plugin, task -> {
+            plugin.getRewardsManager().reload();
+            plugin.rescheduleSaveTask();
+            var config = plugin.getRewardsManager().getRewardConfig();
+            var guildCfg = plugin.getRewardsManager().getGuildRewardConfig();
+            sendOnSenderThread(sender, "§aReloaded config.yml, rewards.yml (§f"
+                    + config.getStreakRewards().size() + " streak§a, §f"
+                    + config.getReferralRewards().size() + " referral§a), and rewards_guilds.yml (§f"
+                    + guildCfg.getGuildStreakRewards().size() + " guild streak§a, §f"
+                    + guildCfg.getSizeMilestones().size() + " guild size§a).");
+        });
         return true;
     }
 
@@ -541,17 +598,19 @@ public final class DailyAdminCommand implements TabExecutor {
         return true;
     }
 
-    private UUID findTrackedPlayer(String playerName) {
+    private void resolvePlayerAsync(String playerName, Consumer<PlayerRecord> callback) {
         Player online = plugin.getServer().getPlayerExact(playerName);
-        if (online != null) {
-            return online.getUniqueId();
-        }
-        for (PlayerRecord record : plugin.getStore().getAllRecords()) {
-            if (!record.getName().isBlank() && record.getName().equalsIgnoreCase(playerName)) {
-                return record.getUuid();
+        UUID onlineUuid = online != null ? online.getUniqueId() : null;
+        String onlineName = online != null ? online.getName() : null;
+        plugin.getServer().getAsyncScheduler().runNow(plugin, task -> {
+            PlayerRecord record = onlineUuid != null
+                    ? plugin.getStore().reloadPlayer(onlineUuid)
+                    : plugin.getStore().findOrReloadPlayerByName(playerName);
+            if (record == null && onlineUuid != null) {
+                record = plugin.getStore().getOrCreate(onlineUuid, onlineName);
             }
-        }
-        return null;
+            callback.accept(record);
+        });
     }
 
     @Override

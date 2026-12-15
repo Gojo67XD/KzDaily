@@ -275,20 +275,59 @@ public final class DailyRewardsStore {
             if (remoteOpt.isEmpty()) {
                 return state.getPlayers().get(uuid);
             }
-            PlayerRecord remote = remoteOpt.get();
-            PlayerRecord local = state.getPlayers().get(uuid);
-            if (local == null) {
-                state.getPlayers().put(uuid, remote);
-                return remote;
-            }
-            local.applyRemoteSnapshot(remote);
-            return local;
+            return mergeLoadedPlayer(remoteOpt.get());
         } catch (Exception exception) {
             plugin.getLogger().log(Level.WARNING, "Failed reloading player " + uuid + " from " + storageType + ".", exception);
             return state.getPlayers().get(uuid);
         } finally {
             ioLock.unlock();
         }
+    }
+
+    public PlayerRecord findOrReloadPlayerByName(String name) {
+        if (name == null || name.isBlank()) {
+            return null;
+        }
+        String trimmed = name.trim();
+        ioLock.lock();
+        try {
+            if (backend != null) {
+                var remoteOpt = backend.findPlayerByName(trimmed);
+                if (remoteOpt.isPresent()) {
+                    return mergeLoadedPlayer(remoteOpt.get());
+                }
+            }
+            for (PlayerRecord local : state.getPlayers().values()) {
+                if (!local.getName().isBlank() && local.getName().equalsIgnoreCase(trimmed)) {
+                    return local;
+                }
+            }
+            return null;
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.WARNING, "Failed looking up player " + trimmed + " from " + storageType + ".", exception);
+            return findLocalPlayerByName(trimmed);
+        } finally {
+            ioLock.unlock();
+        }
+    }
+
+    private PlayerRecord findLocalPlayerByName(String trimmed) {
+        for (PlayerRecord local : state.getPlayers().values()) {
+            if (!local.getName().isBlank() && local.getName().equalsIgnoreCase(trimmed)) {
+                return local;
+            }
+        }
+        return null;
+    }
+
+    private PlayerRecord mergeLoadedPlayer(PlayerRecord remote) {
+        PlayerRecord local = state.getPlayers().get(remote.getUuid());
+        if (local == null) {
+            state.getPlayers().put(remote.getUuid(), remote);
+            return remote;
+        }
+        local.applyRemoteSnapshot(remote);
+        return local;
     }
 
     public GuildRecord reloadGuild(long guildId) {
