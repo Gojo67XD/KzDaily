@@ -2,6 +2,8 @@
 
 Daily active playtime tracker, multi-day streak cycle rewards, referral milestone rewards, and **BMCGuilds** multiplier & guild-reward system built natively for **Canvas (`26.3`)**.
 
+> **Full Documentation:** See [DOCUMENTATION.md](../DOCUMENTATION.md) for complete command tables, all placeholders, LuckPerms contexts, and migration details.
+
 ---
 
 ## Features
@@ -23,7 +25,7 @@ Daily active playtime tracker, multi-day streak cycle rewards, referral mileston
   - Native `items:` (`"DIAMOND:{scaled:2}"`) and Vault `money:` avoid `/give` and `/eco` console spam while still allowing any custom command (`pcrates`, `nexo give`, LuckPerms, etc.) under `commands:`.
   - `known-players-only: true` skips cross-server guild UUIDs who have never played on this server; `require-online: true` queues offline local players cleanly until join.
   - `only-highest-tier-per-check: true` prevents bulk initial scans from firing every lower size tier at once.
-- **Seven Storage Backends (`database.active-db`):** `sqlite` (default, WAL mode), `mysql`, `mariadb`, `postgresql`, `clickhouse`, `mongodb`, and `yaml`, with safe automatic schema column upgrades and legacy YAML migration.
+- **Seven Storage Backends (`database.active-db`):** `sqlite` (default, WAL mode), `mysql`, `mariadb`, `postgresql`, `clickhouse`, `mongodb`, and `yaml`, with safe automatic schema column upgrades and automatic first-start migration from legacy `KzDaily` / `KzRewards` YAML & SQLite files.
 
 ---
 
