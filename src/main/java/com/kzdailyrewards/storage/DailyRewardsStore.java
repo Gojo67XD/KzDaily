@@ -297,12 +297,7 @@ public final class DailyRewardsStore {
                     return mergeLoadedPlayer(remoteOpt.get());
                 }
             }
-            for (PlayerRecord local : state.getPlayers().values()) {
-                if (!local.getName().isBlank() && local.getName().equalsIgnoreCase(trimmed)) {
-                    return local;
-                }
-            }
-            return null;
+            return findLocalPlayerByName(trimmed);
         } catch (Exception exception) {
             plugin.getLogger().log(Level.WARNING, "Failed looking up player " + trimmed + " from " + storageType + ".", exception);
             return findLocalPlayerByName(trimmed);

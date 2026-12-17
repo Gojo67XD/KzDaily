@@ -30,7 +30,6 @@ public final class BMCGuildsHook {
 
     private final JavaPlugin plugin;
     private final Map<UUID, CachedEntry<PlayerGuildSnapshot>> playerCache = new ConcurrentHashMap<>();
-    private final Map<Long, CachedEntry<GuildSnapshot>> guildCache = new ConcurrentHashMap<>();
     private final Set<UUID> refreshingPlayers = ConcurrentHashMap.newKeySet();
 
     public BMCGuildsHook(JavaPlugin plugin) {
@@ -93,17 +92,12 @@ public final class BMCGuildsHook {
         GuildService service = BMCGuildsPlugin.get().guilds();
         return service.guilds().findById(guildId).<Optional<GuildSnapshot>>thenCompose(optGuild -> {
             if (optGuild.isEmpty()) {
-                guildCache.put(guildId, new CachedEntry<>(Optional.empty(), System.currentTimeMillis()));
                 return CompletableFuture.completedFuture(Optional.empty());
             }
 
             Guild guild = optGuild.get();
-            return service.members().listMembers(guild.id()).thenApply(members -> {
-                GuildSnapshot snapshot = toSnapshot(guild, members);
-                long now = System.currentTimeMillis();
-                guildCache.put(guild.id(), new CachedEntry<>(Optional.of(snapshot), now));
-                return Optional.of(snapshot);
-            });
+            return service.members().listMembers(guild.id())
+                    .thenApply(members -> Optional.of(toSnapshot(guild, members)));
         }).exceptionally(error -> {
             plugin.getLogger().log(Level.WARNING, "Failed querying BMCGuilds MySQL for guild #" + guildId, error);
             return Optional.<GuildSnapshot>empty();
@@ -137,7 +131,6 @@ public final class BMCGuildsHook {
                             if (opt.isPresent()) {
                                 GuildSnapshot snap = opt.get();
                                 result.add(snap);
-                                guildCache.put(snap.guildId(), new CachedEntry<>(Optional.of(snap), now));
                                 for (GuildMember m : snap.members()) {
                                     playerCache.put(
                                             m.uuid(),
@@ -214,7 +207,6 @@ public final class BMCGuildsHook {
 
     public void invalidateCache() {
         playerCache.clear();
-        guildCache.clear();
     }
 
     public static boolean meetsMembershipAge(Instant joinedAt, int minHours, Instant referenceTime) {

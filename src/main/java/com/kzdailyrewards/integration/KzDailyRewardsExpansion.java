@@ -4,7 +4,6 @@ import com.kzdailyrewards.KzDailyRewardsPlugin;
 import com.kzdailyrewards.config.GuildMultiplierSettings;
 import com.kzdailyrewards.config.GuildRewardConfig;
 import com.kzdailyrewards.config.RewardConfig;
-import com.kzdailyrewards.integration.BMCGuildsHook;
 import com.kzdailyrewards.model.GuildRecord;
 import com.kzdailyrewards.model.PlayerRecord;
 import com.kzdailyrewards.model.RewardDefinition;

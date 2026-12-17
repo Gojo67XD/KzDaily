@@ -396,7 +396,7 @@ public final class RewardService {
                     System.currentTimeMillis()
             );
             store.enqueueQueuedReward(targetUuid, safeName, queued);
-            PlayerRecord local = store.getState().getPlayers().get(targetUuid);
+            PlayerRecord local = state.getPlayers().get(targetUuid);
             if (local != null) {
                 local.loadQueuedRewards(mergeQueuedLocal(local.getQueuedRewards(), queued));
             }
@@ -798,30 +798,29 @@ public final class RewardService {
         }
 
         var offlinePlayer = plugin.getServer().getOfflinePlayer(uuid);
-        if (plugin.getServer().isGlobalTickThread()) {
-            dispatchStarted.set(true);
-            return economyHook.deposit(offlinePlayer, amount);
-        }
-
-        CompletableFuture<Boolean> future = new CompletableFuture<>();
-        plugin.getServer().getGlobalRegionScheduler().execute(plugin, () -> {
-            if (!dispatchStarted.compareAndSet(false, true)) {
-                return;
-            }
-            try {
-                future.complete(economyHook.deposit(offlinePlayer, amount));
-            } catch (RuntimeException exception) {
-                future.completeExceptionally(exception);
-            }
-        });
-
-        return awaitFuture(future, dispatchStarted, "global scheduler for Vault deposit");
+        return dispatchOnGlobalRegion(
+                () -> economyHook.deposit(offlinePlayer, amount),
+                dispatchStarted,
+                "global scheduler for Vault deposit"
+        );
     }
 
     public boolean dispatchConsoleCommand(String command, AtomicBoolean dispatchStarted) {
+        return dispatchOnGlobalRegion(
+                () -> plugin.getServer().dispatchCommand(resolveCommandSender(), command),
+                dispatchStarted,
+                "global region scheduler to dispatch command"
+        );
+    }
+
+    private boolean dispatchOnGlobalRegion(
+            BooleanSupplier action,
+            AtomicBoolean dispatchStarted,
+            String description
+    ) {
         if (plugin.getServer().isGlobalTickThread()) {
             dispatchStarted.set(true);
-            return plugin.getServer().dispatchCommand(resolveCommandSender(), command);
+            return action.getAsBoolean();
         }
 
         CompletableFuture<Boolean> future = new CompletableFuture<>();
@@ -830,13 +829,13 @@ public final class RewardService {
                 return;
             }
             try {
-                future.complete(plugin.getServer().dispatchCommand(resolveCommandSender(), command));
+                future.complete(action.getAsBoolean());
             } catch (RuntimeException exception) {
                 future.completeExceptionally(exception);
             }
         });
 
-        return awaitFuture(future, dispatchStarted, "global region scheduler to dispatch command");
+        return awaitFuture(future, dispatchStarted, description);
     }
 
     private CommandSender resolveCommandSender() {

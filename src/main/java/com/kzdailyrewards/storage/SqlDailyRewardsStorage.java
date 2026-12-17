@@ -300,22 +300,8 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
                     }
                     try {
                         UUID uuid = UUID.fromString(rs.getString("uuid"));
-                        String rawCmds = rs.getString("commands");
-                        List<String> cmds = (rawCmds == null || rawCmds.isEmpty())
-                                ? List.of()
-                                : Arrays.asList(rawCmds.split("\n"));
                         queuedByPlayer.computeIfAbsent(uuid, ignored -> new ArrayList<>())
-                                .add(new QueuedReward(
-                                        rs.getString("claim_id"),
-                                        rs.getString("kind"),
-                                        rs.getInt("milestone"),
-                                        rs.getString("reward_name"),
-                                        cmds,
-                                        rs.getString("message"),
-                                        rs.getString("broadcast"),
-                                        rs.getInt("count_as_key") != 0,
-                                        rs.getLong("created_at")
-                                ));
+                                .add(readQueuedRow(rs));
                     } catch (IllegalArgumentException ignored) {
                     }
                 }
@@ -417,6 +403,24 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
         return record;
     }
 
+    private static QueuedReward readQueuedRow(ResultSet rs) throws SQLException {
+        String rawCmds = rs.getString("commands");
+        List<String> cmds = (rawCmds == null || rawCmds.isEmpty())
+                ? List.of()
+                : Arrays.asList(rawCmds.split("\n"));
+        return new QueuedReward(
+                rs.getString("claim_id"),
+                rs.getString("kind"),
+                rs.getInt("milestone"),
+                rs.getString("reward_name"),
+                cmds,
+                rs.getString("message"),
+                rs.getString("broadcast"),
+                rs.getInt("count_as_key") != 0,
+                rs.getLong("created_at")
+        );
+    }
+
     private GuildRecord readGuildRow(ResultSet rs) throws SQLException {
         long guildId = rs.getLong("guild_id");
         if (guildId <= 0L) {
@@ -463,20 +467,8 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
                         if (type == StorageType.CLICKHOUSE && rs.getInt("active") == 0) {
                             continue;
                         }
-                        String rawCmds = rs.getString("commands");
-                        List<String> cmds = (rawCmds == null || rawCmds.isEmpty()) ? List.of() : Arrays.asList(rawCmds.split("\n"));
                         queuedByPlayer.computeIfAbsent(uuid, ignored -> new ArrayList<>())
-                                .add(new QueuedReward(
-                                        rs.getString("claim_id"),
-                                        rs.getString("kind"),
-                                        rs.getInt("milestone"),
-                                        rs.getString("reward_name"),
-                                        cmds,
-                                        rs.getString("message"),
-                                        rs.getString("broadcast"),
-                                        rs.getInt("count_as_key") != 0,
-                                        rs.getLong("created_at")
-                                ));
+                                .add(readQueuedRow(rs));
                     }
                 }
             }

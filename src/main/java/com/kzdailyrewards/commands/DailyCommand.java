@@ -516,14 +516,8 @@ public final class DailyCommand implements TabExecutor {
             return true;
         }
 
-        hook.fetchPlayerGuild(targetUuid).thenAccept(opt -> {
-            Runnable send = () -> sendGuildSummary(sender, targetName, opt.orElse(null));
-            if (sender instanceof Player senderPlayer) {
-                senderPlayer.getScheduler().run(plugin, t -> send.run(), () -> {});
-            } else {
-                plugin.getServer().getGlobalRegionScheduler().execute(plugin, send);
-            }
-        });
+        hook.fetchPlayerGuild(targetUuid).thenAccept(opt ->
+                sendOnSenderThread(sender, () -> sendGuildSummary(sender, targetName, opt.orElse(null))));
         return true;
     }
 

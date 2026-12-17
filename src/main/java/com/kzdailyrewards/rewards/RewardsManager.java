@@ -32,7 +32,6 @@ public final class RewardsManager {
     private final PlayerSessionTracker tracker;
     private final PluginState state;
     private final BMCGuildsHook guildsHook;
-    private final EconomyHook economyHook;
     private final RewardService rewardService;
     private final StreakProcessor streakProcessor;
     private final GuildRewardProcessor guildProcessor;
@@ -56,7 +55,6 @@ public final class RewardsManager {
         this.tracker = tracker;
         this.state = store.getState();
         this.guildsHook = guildsHook;
-        this.economyHook = economyHook;
         this.rewardConfig = RewardConfig.load(plugin);
         this.guildRewardConfig = GuildRewardConfig.load(plugin);
         this.rewardService = new RewardService(
@@ -134,7 +132,7 @@ public final class RewardsManager {
 
             LocalDate currentDate = LocalDate.now(tracker.getZoneId());
             boolean dateAdded = state.getOnlineDates().add(currentDate);
-            boolean checkpointSaved = processCompletedDates(false);
+            boolean checkpointSaved = processCompletedDates();
 
             if ((dateAdded && !checkpointSaved) || hasDirtyPlayers()) {
                 store.save();
@@ -158,16 +156,14 @@ public final class RewardsManager {
         return false;
     }
 
-    private boolean processCompletedDates(boolean bypassDelay) {
+    private boolean processCompletedDates() {
         if (!isRunning()) {
             return false;
         }
 
         boolean savedAny = false;
         LocalDateTime nowDt = LocalDateTime.now(tracker.getZoneId());
-        long delaySeconds = bypassDelay
-                ? 0L
-                : Math.max(0L, plugin.getConfig().getLong("processing.rollover-delay-seconds", 15L));
+        long delaySeconds = Math.max(0L, plugin.getConfig().getLong("processing.rollover-delay-seconds", 15L));
         LocalDate cutoffDate = nowDt.toLocalTime().toSecondOfDay() < delaySeconds
                 ? nowDt.toLocalDate().minusDays(2)
                 : nowDt.toLocalDate().minusDays(1);

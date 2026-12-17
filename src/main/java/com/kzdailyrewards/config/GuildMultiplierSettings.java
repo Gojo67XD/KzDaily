@@ -159,22 +159,8 @@ public final class GuildMultiplierSettings {
         int memberCount = guild.memberCount();
         int onlineCount = guild.onlineMemberCount();
 
-        if (!enabled || !guild.isEligible(requireActiveStatus, requireTaxNotDue)) {
-            return new MultiplierBreakdown(
-                    guild.guildId(),
-                    guild.name(),
-                    guild.status().name(),
-                    playerGuild.role().name(),
-                    memberCount,
-                    onlineCount,
-                    1.0,
-                    1.0,
-                    0.0,
-                    0.0
-            );
-        }
-
-        if (!BMCGuildsHook.meetsMembershipAge(playerGuild.joinedAt(), minMembershipHours, Instant.now())) {
+        if (!enabled || !guild.isEligible(requireActiveStatus, requireTaxNotDue)
+                || !BMCGuildsHook.meetsMembershipAge(playerGuild.joinedAt(), minMembershipHours, Instant.now())) {
             return new MultiplierBreakdown(
                     guild.guildId(),
                     guild.name(),
