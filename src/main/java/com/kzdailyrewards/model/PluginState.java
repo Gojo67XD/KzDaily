@@ -14,7 +14,6 @@ public final class PluginState {
 
     private volatile LocalDate trackingStartDate;
     private volatile LocalDate lastProcessedDate;
-    private volatile LocalDate lastGuildProcessedDate;
 
     public Map<UUID, PlayerRecord> getPlayers() {
         return players;
@@ -44,14 +43,6 @@ public final class PluginState {
         this.lastProcessedDate = lastProcessedDate;
     }
 
-    public LocalDate getLastGuildProcessedDate() {
-        return lastGuildProcessedDate;
-    }
-
-    public void setLastGuildProcessedDate(LocalDate lastGuildProcessedDate) {
-        this.lastGuildProcessedDate = lastGuildProcessedDate;
-    }
-
     /**
      * Applies authoritative state reloaded from the shared backend while preserving local unsaved playtime deltas.
      */
@@ -61,7 +52,6 @@ public final class PluginState {
         }
         this.trackingStartDate = remote.getTrackingStartDate();
         this.lastProcessedDate = remote.getLastProcessedDate();
-        this.lastGuildProcessedDate = remote.getLastGuildProcessedDate();
         this.onlineDates.addAll(remote.getOnlineDates());
 
         for (Map.Entry<UUID, PlayerRecord> entry : remote.getPlayers().entrySet()) {

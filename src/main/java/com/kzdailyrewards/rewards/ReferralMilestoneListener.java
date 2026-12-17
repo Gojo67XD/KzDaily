@@ -2,6 +2,7 @@ package com.kzdailyrewards.rewards;
 
 import com.kibbelsreferals.event.ReferralSuccessEvent;
 import com.kzdailyrewards.config.RewardConfig;
+import com.kzdailyrewards.integration.DiscordWebhookClient;
 import com.kzdailyrewards.model.PlayerRecord;
 import com.kzdailyrewards.model.QueuedReward;
 import com.kzdailyrewards.model.RewardDefinition;
@@ -13,6 +14,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -24,6 +26,7 @@ public final class ReferralMilestoneListener implements Listener {
     private final JavaPlugin plugin;
     private final DailyRewardsStore store;
     private final RewardService rewardService;
+    private final DiscordWebhookClient discordWebhook;
     private final Supplier<RewardConfig> rewardConfigSupplier;
 
     public ReferralMilestoneListener(
@@ -32,9 +35,20 @@ public final class ReferralMilestoneListener implements Listener {
             RewardService rewardService,
             Supplier<RewardConfig> rewardConfigSupplier
     ) {
+        this(plugin, store, rewardService, null, rewardConfigSupplier);
+    }
+
+    public ReferralMilestoneListener(
+            JavaPlugin plugin,
+            DailyRewardsStore store,
+            RewardService rewardService,
+            DiscordWebhookClient discordWebhook,
+            Supplier<RewardConfig> rewardConfigSupplier
+    ) {
         this.plugin = plugin;
         this.store = store;
         this.rewardService = rewardService;
+        this.discordWebhook = discordWebhook;
         this.rewardConfigSupplier = rewardConfigSupplier;
     }
 
@@ -176,6 +190,7 @@ public final class ReferralMilestoneListener implements Listener {
                             def.countAsSeasonalKey(),
                             System.currentTimeMillis()
                     ));
+                    sendReferralWebhook(playerName, def, cycleProgress, totalReferrals);
                     continue;
                 }
 
@@ -207,6 +222,7 @@ public final class ReferralMilestoneListener implements Listener {
                         }
                         keyUpdated = true;
                     }
+                    sendReferralWebhook(playerName, def, cycleProgress, totalReferrals);
                 }
             }
 
@@ -214,6 +230,18 @@ public final class ReferralMilestoneListener implements Listener {
                 store.savePlayerNow(inviterUuid);
             }
         });
+    }
+
+    private void sendReferralWebhook(String playerName, RewardDefinition def, int cycleProgress, int totalReferrals) {
+        if (discordWebhook != null) {
+            discordWebhook.sendEvent("referral-milestone", Map.of(
+                    "player", playerName,
+                    "milestone", Integer.toString(def.milestone()),
+                    "reward", def.name(),
+                    "referral_cycle", Integer.toString(cycleProgress),
+                    "referral_total", Integer.toString(totalReferrals)
+            ));
+        }
     }
 
     private static List<String> renderReferralTexts(List<String> templates, int cycleProgress, int totalReferrals) {

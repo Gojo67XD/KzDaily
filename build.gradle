@@ -53,6 +53,7 @@ dependencies {
 
     testImplementation files('../guild plugin/BMCGuilds-2.4.8.jar')
     testImplementation 'io.canvasmc.canvas:canvas-api:26.3.build.+'
+    testImplementation 'com.zaxxer:HikariCP:7.1.0'
     testImplementation 'org.xerial:sqlite-jdbc:3.55.0.0'
     testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.13.4'

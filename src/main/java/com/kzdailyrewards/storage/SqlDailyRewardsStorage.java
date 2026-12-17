@@ -7,7 +7,7 @@ import com.kzdailyrewards.model.QueuedReward;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import org.bukkit.configuration.ConfigurationSection;
-import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.plugin.Plugin;
 
 import java.io.File;
 import java.sql.Connection;
@@ -32,7 +32,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
 
-    private final JavaPlugin plugin;
+    private final Plugin plugin;
     private final StorageType type;
     private final String metaTable;
     private final String onlineDatesTable;
@@ -45,7 +45,7 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
     private final Set<String> clickHouseLocks = ConcurrentHashMap.newKeySet();
     private HikariDataSource dataSource;
 
-    public SqlDailyRewardsStorage(JavaPlugin plugin, StorageType type) {
+    public SqlDailyRewardsStorage(Plugin plugin, StorageType type) {
         this.plugin = plugin;
         this.type = type;
 
@@ -271,8 +271,6 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
                         state.setTrackingStartDate(parseDate(value));
                     } else if ("last_processed_date".equals(key)) {
                         state.setLastProcessedDate(parseDate(value));
-                    } else if ("last_guild_processed_date".equals(key)) {
-                        state.setLastGuildProcessedDate(parseDate(value));
                     }
                 }
             }
@@ -569,7 +567,6 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
     public void save(PluginState state) throws SQLException {
         LocalDate trackingStart = state.getTrackingStartDate();
         LocalDate lastProcessed = state.getLastProcessedDate();
-        LocalDate lastGuildProcessed = state.getLastGuildProcessedDate();
         Set<LocalDate> onlineDates = Set.copyOf(state.getOnlineDates());
 
         List<PlayerRecord> dirty = new ArrayList<>();
@@ -598,7 +595,7 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
             }
 
             try {
-                upsertMeta(conn, trackingStart, lastProcessed, lastGuildProcessed, now);
+                upsertMeta(conn, trackingStart, lastProcessed, now);
                 upsertOnlineDates(conn, onlineDates, now);
                 if (!snapshots.isEmpty()) {
                     upsertPlayersAndDays(conn, snapshots, now);
@@ -631,7 +628,8 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
 
         markPlayersSaved(dirty, snapshots);
         for (int i = 0; i < dirtyGuilds.size(); i++) {
-            dirtyGuilds.get(i).markSaved(guildSnapshots.get(i).version());
+            GuildRecord.Snapshot gs = guildSnapshots.get(i);
+            dirtyGuilds.get(i).markSaved(gs.version(), gs.adminOverwrite());
         }
     }
 
@@ -713,7 +711,7 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
                 }
             }
         }
-        record.markSaved(snap.version());
+        record.markSaved(snap.version(), snap.adminOverwrite());
     }
 
     private static void markPlayersSaved(List<PlayerRecord> dirty, List<PlayerRecord.Snapshot> snapshots) {
@@ -723,31 +721,79 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
                     s.version(),
                     s.unsavedDailyDeltas(),
                     s.pendingEnqueueIds(),
-                    s.fullDaysSyncNeeded()
+                    s.fullDaysSyncNeeded(),
+                    s.stateVersion(),
+                    s.adminOverwrite()
             );
         }
     }
 
     private void upsertGuilds(Connection conn, List<GuildRecord.Snapshot> snapshots, long now) throws SQLException {
-        String sql = switch (type) {
-            case MYSQL, MARIADB -> "INSERT INTO " + guildsTable
-                    + " (guild_id, name, current_streak, longest_streak, total_qualified_days, completed_streak_cycles, "
-                    + "last_processed_date, last_qualified_date, "
-                    + "last_qualified_members, total_rewards_granted, claimed_streak_milestones, claimed_size_milestones, updated_at) "
-                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-                    + "ON DUPLICATE KEY UPDATE name = VALUES(name), current_streak = VALUES(current_streak), "
-                    + "longest_streak = VALUES(longest_streak), total_qualified_days = VALUES(total_qualified_days), "
-                    + "completed_streak_cycles = VALUES(completed_streak_cycles), last_processed_date = VALUES(last_processed_date), "
-                    + "last_qualified_date = VALUES(last_qualified_date), last_qualified_members = VALUES(last_qualified_members), "
-                    + "total_rewards_granted = VALUES(total_rewards_granted), "
-                    + "claimed_streak_milestones = VALUES(claimed_streak_milestones), "
-                    + "claimed_size_milestones = VALUES(claimed_size_milestones), updated_at = VALUES(updated_at)";
-            case CLICKHOUSE -> "INSERT INTO " + guildsTable
+        List<GuildRecord.Snapshot> adminSnaps = new ArrayList<>();
+        List<GuildRecord.Snapshot> guardedSnaps = new ArrayList<>();
+        for (GuildRecord.Snapshot s : snapshots) {
+            if (s.adminOverwrite() || type == StorageType.CLICKHOUSE) {
+                adminSnaps.add(s);
+            } else {
+                guardedSnaps.add(s);
+            }
+        }
+        if (!adminSnaps.isEmpty()) {
+            executeGuildUpsert(conn, guildUpsertSql(true), adminSnaps, now);
+        }
+        if (!guardedSnaps.isEmpty()) {
+            executeGuildUpsert(conn, guildUpsertSql(false), guardedSnaps, now);
+        }
+    }
+
+    private String guildUpsertSql(boolean overwriteAll) {
+        if (type == StorageType.CLICKHOUSE) {
+            return "INSERT INTO " + guildsTable
                     + " (guild_id, name, current_streak, longest_streak, total_qualified_days, completed_streak_cycles, "
                     + "last_processed_date, last_qualified_date, "
                     + "last_qualified_members, total_rewards_granted, claimed_streak_milestones, claimed_size_milestones, updated_at) "
                     + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-            default -> "INSERT INTO " + guildsTable
+        }
+        if (type == StorageType.MYSQL || type == StorageType.MARIADB) {
+            if (overwriteAll) {
+                return "INSERT INTO " + guildsTable
+                        + " (guild_id, name, current_streak, longest_streak, total_qualified_days, completed_streak_cycles, "
+                        + "last_processed_date, last_qualified_date, "
+                        + "last_qualified_members, total_rewards_granted, claimed_streak_milestones, claimed_size_milestones, updated_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                        + "ON DUPLICATE KEY UPDATE name = VALUES(name), current_streak = VALUES(current_streak), "
+                        + "longest_streak = VALUES(longest_streak), total_qualified_days = VALUES(total_qualified_days), "
+                        + "completed_streak_cycles = VALUES(completed_streak_cycles), last_processed_date = VALUES(last_processed_date), "
+                        + "last_qualified_date = VALUES(last_qualified_date), last_qualified_members = VALUES(last_qualified_members), "
+                        + "total_rewards_granted = VALUES(total_rewards_granted), "
+                        + "claimed_streak_milestones = VALUES(claimed_streak_milestones), "
+                        + "claimed_size_milestones = VALUES(claimed_size_milestones), updated_at = VALUES(updated_at)";
+            }
+            // Left-to-right MySQL SET: evaluate dependent columns BEFORE updating completed_streak_cycles and last_processed_date.
+            String older = "(last_processed_date IS NOT NULL AND (VALUES(last_processed_date) IS NULL OR last_processed_date > VALUES(last_processed_date)))";
+            String sameDate = "(last_processed_date IS NOT NULL AND VALUES(last_processed_date) IS NOT NULL AND last_processed_date = VALUES(last_processed_date))";
+            return "INSERT INTO " + guildsTable
+                    + " (guild_id, name, current_streak, longest_streak, total_qualified_days, completed_streak_cycles, "
+                    + "last_processed_date, last_qualified_date, "
+                    + "last_qualified_members, total_rewards_granted, claimed_streak_milestones, claimed_size_milestones, updated_at) "
+                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                    + "ON DUPLICATE KEY UPDATE "
+                    + "name = VALUES(name), "
+                    + "current_streak = CASE WHEN " + older + " THEN current_streak WHEN " + sameDate + " THEN (CASE WHEN VALUES(completed_streak_cycles) > completed_streak_cycles THEN VALUES(current_streak) ELSE current_streak END) ELSE VALUES(current_streak) END, "
+                    + "longest_streak = GREATEST(longest_streak, VALUES(longest_streak)), "
+                    + "total_qualified_days = CASE WHEN " + older + " OR " + sameDate + " THEN total_qualified_days ELSE GREATEST(total_qualified_days, VALUES(total_qualified_days)) END, "
+                    + "claimed_streak_milestones = CASE WHEN " + older + " THEN claimed_streak_milestones ELSE VALUES(claimed_streak_milestones) END, "
+                    + "claimed_size_milestones = CASE WHEN " + older + " THEN claimed_size_milestones WHEN LENGTH(claimed_size_milestones) > LENGTH(VALUES(claimed_size_milestones)) THEN claimed_size_milestones ELSE VALUES(claimed_size_milestones) END, "
+                    + "last_qualified_date = CASE WHEN last_qualified_date IS NOT NULL AND (VALUES(last_qualified_date) IS NULL OR last_qualified_date > VALUES(last_qualified_date)) THEN last_qualified_date ELSE VALUES(last_qualified_date) END, "
+                    + "last_qualified_members = CASE WHEN " + older + " THEN last_qualified_members ELSE VALUES(last_qualified_members) END, "
+                    + "total_rewards_granted = GREATEST(total_rewards_granted, VALUES(total_rewards_granted)), "
+                    + "completed_streak_cycles = GREATEST(completed_streak_cycles, VALUES(completed_streak_cycles)), "
+                    + "last_processed_date = CASE WHEN " + older + " THEN last_processed_date ELSE VALUES(last_processed_date) END, "
+                    + "updated_at = VALUES(updated_at)";
+        }
+
+        if (overwriteAll) {
+            return "INSERT INTO " + guildsTable
                     + " (guild_id, name, current_streak, longest_streak, total_qualified_days, completed_streak_cycles, "
                     + "last_processed_date, last_qualified_date, "
                     + "last_qualified_members, total_rewards_granted, claimed_streak_milestones, claimed_size_milestones, updated_at) "
@@ -759,7 +805,32 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
                     + "total_rewards_granted = excluded.total_rewards_granted, "
                     + "claimed_streak_milestones = excluded.claimed_streak_milestones, "
                     + "claimed_size_milestones = excluded.claimed_size_milestones, updated_at = excluded.updated_at";
-        };
+        }
+        String maxFn = type == StorageType.SQLITE ? "MAX" : "GREATEST";
+        String gCol = guildsTable + ".last_processed_date";
+        String older = "(" + gCol + " IS NOT NULL AND (excluded.last_processed_date IS NULL OR " + gCol + " > excluded.last_processed_date))";
+        String sameDate = "(" + gCol + " IS NOT NULL AND excluded.last_processed_date IS NOT NULL AND " + gCol + " = excluded.last_processed_date)";
+        return "INSERT INTO " + guildsTable
+                + " (guild_id, name, current_streak, longest_streak, total_qualified_days, completed_streak_cycles, "
+                + "last_processed_date, last_qualified_date, "
+                + "last_qualified_members, total_rewards_granted, claimed_streak_milestones, claimed_size_milestones, updated_at) "
+                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                + "ON CONFLICT (guild_id) DO UPDATE SET "
+                + "name = excluded.name, "
+                + "current_streak = CASE WHEN " + older + " THEN " + guildsTable + ".current_streak WHEN " + sameDate + " THEN (CASE WHEN excluded.completed_streak_cycles > " + guildsTable + ".completed_streak_cycles THEN excluded.current_streak ELSE " + guildsTable + ".current_streak END) ELSE excluded.current_streak END, "
+                + "longest_streak = " + maxFn + "(" + guildsTable + ".longest_streak, excluded.longest_streak), "
+                + "total_qualified_days = CASE WHEN " + older + " OR " + sameDate + " THEN " + guildsTable + ".total_qualified_days ELSE " + maxFn + "(" + guildsTable + ".total_qualified_days, excluded.total_qualified_days) END, "
+                + "completed_streak_cycles = " + maxFn + "(" + guildsTable + ".completed_streak_cycles, excluded.completed_streak_cycles), "
+                + "last_processed_date = CASE WHEN " + older + " THEN " + gCol + " ELSE excluded.last_processed_date END, "
+                + "last_qualified_date = CASE WHEN " + guildsTable + ".last_qualified_date IS NOT NULL AND (excluded.last_qualified_date IS NULL OR " + guildsTable + ".last_qualified_date > excluded.last_qualified_date) THEN " + guildsTable + ".last_qualified_date ELSE excluded.last_qualified_date END, "
+                + "last_qualified_members = CASE WHEN " + older + " THEN " + guildsTable + ".last_qualified_members ELSE excluded.last_qualified_members END, "
+                + "total_rewards_granted = " + maxFn + "(" + guildsTable + ".total_rewards_granted, excluded.total_rewards_granted), "
+                + "claimed_streak_milestones = CASE WHEN " + older + " THEN " + guildsTable + ".claimed_streak_milestones ELSE excluded.claimed_streak_milestones END, "
+                + "claimed_size_milestones = CASE WHEN " + older + " THEN " + guildsTable + ".claimed_size_milestones WHEN LENGTH(" + guildsTable + ".claimed_size_milestones) > LENGTH(excluded.claimed_size_milestones) THEN " + guildsTable + ".claimed_size_milestones ELSE excluded.claimed_size_milestones END, "
+                + "updated_at = excluded.updated_at";
+    }
+
+    private void executeGuildUpsert(Connection conn, String sql, List<GuildRecord.Snapshot> snapshots, long now) throws SQLException {
         try (PreparedStatement stmt = conn.prepareStatement(sql)) {
             for (GuildRecord.Snapshot s : snapshots) {
                 stmt.setLong(1, s.guildId());
@@ -781,7 +852,7 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
         }
     }
 
-    private void upsertMeta(Connection conn, LocalDate trackingStart, LocalDate lastProcessed, LocalDate lastGuildProcessed, long now) throws SQLException {
+    private void upsertMeta(Connection conn, LocalDate trackingStart, LocalDate lastProcessed, long now) throws SQLException {
         String sql = switch (type) {
             case MYSQL, MARIADB -> "INSERT INTO " + metaTable + " (meta_key, meta_value, updated_at) VALUES (?, ?, ?) "
                     + "ON DUPLICATE KEY UPDATE meta_value = VALUES(meta_value), updated_at = VALUES(updated_at)";
@@ -797,11 +868,6 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
 
             stmt.setString(1, "last_processed_date");
             stmt.setString(2, dateString(lastProcessed));
-            stmt.setLong(3, now);
-            stmt.addBatch();
-
-            stmt.setString(1, "last_guild_processed_date");
-            stmt.setString(2, dateString(lastGuildProcessed));
             stmt.setLong(3, now);
             stmt.addBatch();
 
@@ -830,37 +896,76 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
         }
     }
 
-    private void upsertPlayersAndDays(Connection conn, List<PlayerRecord.Snapshot> snapshots, long now) throws SQLException {
-        String playerSql = switch (type) {
-            case MYSQL, MARIADB -> "INSERT INTO " + playersTable
-                    + " (uuid, name, current_streak, longest_streak, total_qualified_days, completed_streak_cycles, "
-                    + "total_streak_rewards, total_referral_rewards, last_processed_date, last_qualified_date, "
-                    + "pending_reward_id, reward_attempted, referral_milestone_claimed, streak_seasonal_keys, "
-                    + "referral_seasonal_keys, claimed_streak_milestones, claimed_referral_milestones, updated_at) "
-                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-                    + "ON DUPLICATE KEY UPDATE name = VALUES(name), current_streak = VALUES(current_streak), "
-                    + "longest_streak = VALUES(longest_streak), total_qualified_days = VALUES(total_qualified_days), "
-                    + "completed_streak_cycles = VALUES(completed_streak_cycles), "
-                    + "total_streak_rewards = VALUES(total_streak_rewards), total_referral_rewards = VALUES(total_referral_rewards), "
-                    + "last_processed_date = VALUES(last_processed_date), "
-                    + "last_qualified_date = VALUES(last_qualified_date), pending_reward_id = VALUES(pending_reward_id), "
-                    + "reward_attempted = VALUES(reward_attempted), referral_milestone_claimed = VALUES(referral_milestone_claimed), "
-                    + "streak_seasonal_keys = VALUES(streak_seasonal_keys), referral_seasonal_keys = VALUES(referral_seasonal_keys), "
-                    + "claimed_streak_milestones = VALUES(claimed_streak_milestones), "
-                    + "claimed_referral_milestones = VALUES(claimed_referral_milestones), updated_at = VALUES(updated_at)";
-            case CLICKHOUSE -> "INSERT INTO " + playersTable
+    private enum PlayerUpsertMode {
+        PLAYTIME_ONLY,
+        GUARDED_STATE,
+        OVERWRITE
+    }
+
+    private String playerUpsertSql(PlayerUpsertMode mode) {
+        if (type == StorageType.CLICKHOUSE) {
+            return "INSERT INTO " + playersTable
                     + " (uuid, name, current_streak, longest_streak, total_qualified_days, completed_streak_cycles, "
                     + "total_streak_rewards, total_referral_rewards, last_processed_date, last_qualified_date, "
                     + "pending_reward_id, reward_attempted, referral_milestone_claimed, streak_seasonal_keys, "
                     + "referral_seasonal_keys, claimed_streak_milestones, claimed_referral_milestones, updated_at) "
                     + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-            default -> "INSERT INTO " + playersTable
-                    + " (uuid, name, current_streak, longest_streak, total_qualified_days, completed_streak_cycles, "
-                    + "total_streak_rewards, total_referral_rewards, last_processed_date, last_qualified_date, "
-                    + "pending_reward_id, reward_attempted, referral_milestone_claimed, streak_seasonal_keys, "
-                    + "referral_seasonal_keys, claimed_streak_milestones, claimed_referral_milestones, updated_at) "
-                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-                    + "ON CONFLICT (uuid) DO UPDATE SET name = excluded.name, current_streak = excluded.current_streak, "
+        }
+        String insertHead = "INSERT INTO " + playersTable
+                + " (uuid, name, current_streak, longest_streak, total_qualified_days, completed_streak_cycles, "
+                + "total_streak_rewards, total_referral_rewards, last_processed_date, last_qualified_date, "
+                + "pending_reward_id, reward_attempted, referral_milestone_claimed, streak_seasonal_keys, "
+                + "referral_seasonal_keys, claimed_streak_milestones, claimed_referral_milestones, updated_at) "
+                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ";
+
+        if (type == StorageType.MYSQL || type == StorageType.MARIADB) {
+            if (mode == PlayerUpsertMode.PLAYTIME_ONLY) {
+                return insertHead + "ON DUPLICATE KEY UPDATE "
+                        + "name = COALESCE(NULLIF(VALUES(name), 'Unknown'), name), "
+                        + "updated_at = VALUES(updated_at)";
+            }
+            if (mode == PlayerUpsertMode.OVERWRITE) {
+                return insertHead + "ON DUPLICATE KEY UPDATE name = VALUES(name), current_streak = VALUES(current_streak), "
+                        + "longest_streak = VALUES(longest_streak), total_qualified_days = VALUES(total_qualified_days), "
+                        + "completed_streak_cycles = VALUES(completed_streak_cycles), "
+                        + "total_streak_rewards = VALUES(total_streak_rewards), total_referral_rewards = VALUES(total_referral_rewards), "
+                        + "last_processed_date = VALUES(last_processed_date), "
+                        + "last_qualified_date = VALUES(last_qualified_date), pending_reward_id = VALUES(pending_reward_id), "
+                        + "reward_attempted = VALUES(reward_attempted), referral_milestone_claimed = VALUES(referral_milestone_claimed), "
+                        + "streak_seasonal_keys = VALUES(streak_seasonal_keys), referral_seasonal_keys = VALUES(referral_seasonal_keys), "
+                        + "claimed_streak_milestones = VALUES(claimed_streak_milestones), "
+                        + "claimed_referral_milestones = VALUES(claimed_referral_milestones), updated_at = VALUES(updated_at)";
+            }
+            String older = "(last_processed_date IS NOT NULL AND (VALUES(last_processed_date) IS NULL OR last_processed_date > VALUES(last_processed_date)))";
+            String sameDate = "(last_processed_date IS NOT NULL AND VALUES(last_processed_date) IS NOT NULL AND last_processed_date = VALUES(last_processed_date))";
+            // MySQL SET evaluates left-to-right; dependent columns read existing counters & last_processed_date BEFORE they are overwritten.
+            return insertHead + "ON DUPLICATE KEY UPDATE "
+                    + "name = COALESCE(NULLIF(VALUES(name), 'Unknown'), name), "
+                    + "current_streak = CASE WHEN " + older + " THEN current_streak WHEN " + sameDate + " THEN (CASE WHEN VALUES(completed_streak_cycles) > completed_streak_cycles THEN VALUES(current_streak) ELSE current_streak END) ELSE VALUES(current_streak) END, "
+                    + "longest_streak = GREATEST(longest_streak, VALUES(longest_streak)), "
+                    + "total_qualified_days = CASE WHEN " + older + " OR " + sameDate + " THEN total_qualified_days ELSE GREATEST(total_qualified_days, VALUES(total_qualified_days)) END, "
+                    + "last_qualified_date = CASE WHEN last_qualified_date IS NOT NULL AND (VALUES(last_qualified_date) IS NULL OR last_qualified_date > VALUES(last_qualified_date)) THEN last_qualified_date ELSE VALUES(last_qualified_date) END, "
+                    + "claimed_streak_milestones = CASE WHEN " + older + " THEN claimed_streak_milestones WHEN " + sameDate + " THEN (CASE WHEN VALUES(total_streak_rewards) > total_streak_rewards OR VALUES(completed_streak_cycles) > completed_streak_cycles THEN VALUES(claimed_streak_milestones) ELSE claimed_streak_milestones END) ELSE VALUES(claimed_streak_milestones) END, "
+                    + "pending_reward_id = CASE WHEN " + older + " THEN pending_reward_id ELSE VALUES(pending_reward_id) END, "
+                    + "reward_attempted = CASE WHEN " + older + " THEN reward_attempted ELSE VALUES(reward_attempted) END, "
+                    + "referral_milestone_claimed = (referral_milestone_claimed OR VALUES(referral_milestone_claimed)), "
+                    + "claimed_referral_milestones = CASE WHEN " + older + " THEN claimed_referral_milestones ELSE VALUES(claimed_referral_milestones) END, "
+                    + "streak_seasonal_keys = GREATEST(streak_seasonal_keys, VALUES(streak_seasonal_keys)), "
+                    + "referral_seasonal_keys = GREATEST(referral_seasonal_keys, VALUES(referral_seasonal_keys)), "
+                    + "completed_streak_cycles = GREATEST(completed_streak_cycles, VALUES(completed_streak_cycles)), "
+                    + "total_streak_rewards = GREATEST(total_streak_rewards, VALUES(total_streak_rewards)), "
+                    + "total_referral_rewards = GREATEST(total_referral_rewards, VALUES(total_referral_rewards)), "
+                    + "last_processed_date = CASE WHEN " + older + " THEN last_processed_date ELSE VALUES(last_processed_date) END, "
+                    + "updated_at = VALUES(updated_at)";
+        }
+
+        if (mode == PlayerUpsertMode.PLAYTIME_ONLY) {
+            return insertHead + "ON CONFLICT (uuid) DO UPDATE SET "
+                    + "name = COALESCE(NULLIF(excluded.name, 'Unknown'), " + playersTable + ".name), "
+                    + "updated_at = excluded.updated_at";
+        }
+        if (mode == PlayerUpsertMode.OVERWRITE) {
+            return insertHead + "ON CONFLICT (uuid) DO UPDATE SET name = excluded.name, current_streak = excluded.current_streak, "
                     + "longest_streak = excluded.longest_streak, total_qualified_days = excluded.total_qualified_days, "
                     + "completed_streak_cycles = excluded.completed_streak_cycles, "
                     + "total_streak_rewards = excluded.total_streak_rewards, total_referral_rewards = excluded.total_referral_rewards, "
@@ -870,8 +975,32 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
                     + "streak_seasonal_keys = excluded.streak_seasonal_keys, referral_seasonal_keys = excluded.referral_seasonal_keys, "
                     + "claimed_streak_milestones = excluded.claimed_streak_milestones, "
                     + "claimed_referral_milestones = excluded.claimed_referral_milestones, updated_at = excluded.updated_at";
-        };
+        }
+        String maxFn = type == StorageType.SQLITE ? "MAX" : "GREATEST";
+        String pCol = playersTable + ".last_processed_date";
+        String older = "(" + pCol + " IS NOT NULL AND (excluded.last_processed_date IS NULL OR " + pCol + " > excluded.last_processed_date))";
+        String sameDate = "(" + pCol + " IS NOT NULL AND excluded.last_processed_date IS NOT NULL AND " + pCol + " = excluded.last_processed_date)";
+        return insertHead + "ON CONFLICT (uuid) DO UPDATE SET "
+                + "name = COALESCE(NULLIF(excluded.name, 'Unknown'), " + playersTable + ".name), "
+                + "current_streak = CASE WHEN " + older + " THEN " + playersTable + ".current_streak WHEN " + sameDate + " THEN (CASE WHEN excluded.completed_streak_cycles > " + playersTable + ".completed_streak_cycles THEN excluded.current_streak ELSE " + playersTable + ".current_streak END) ELSE excluded.current_streak END, "
+                + "longest_streak = " + maxFn + "(" + playersTable + ".longest_streak, excluded.longest_streak), "
+                + "total_qualified_days = CASE WHEN " + older + " OR " + sameDate + " THEN " + playersTable + ".total_qualified_days ELSE " + maxFn + "(" + playersTable + ".total_qualified_days, excluded.total_qualified_days) END, "
+                + "completed_streak_cycles = " + maxFn + "(" + playersTable + ".completed_streak_cycles, excluded.completed_streak_cycles), "
+                + "total_streak_rewards = " + maxFn + "(" + playersTable + ".total_streak_rewards, excluded.total_streak_rewards), "
+                + "total_referral_rewards = " + maxFn + "(" + playersTable + ".total_referral_rewards, excluded.total_referral_rewards), "
+                + "last_processed_date = CASE WHEN " + older + " THEN " + pCol + " ELSE excluded.last_processed_date END, "
+                + "last_qualified_date = CASE WHEN " + playersTable + ".last_qualified_date IS NOT NULL AND (excluded.last_qualified_date IS NULL OR " + playersTable + ".last_qualified_date > excluded.last_qualified_date) THEN " + playersTable + ".last_qualified_date ELSE excluded.last_qualified_date END, "
+                + "pending_reward_id = CASE WHEN " + older + " THEN " + playersTable + ".pending_reward_id ELSE excluded.pending_reward_id END, "
+                + "reward_attempted = CASE WHEN " + older + " THEN " + playersTable + ".reward_attempted ELSE excluded.reward_attempted END, "
+                + "referral_milestone_claimed = (" + playersTable + ".referral_milestone_claimed OR excluded.referral_milestone_claimed), "
+                + "streak_seasonal_keys = " + maxFn + "(" + playersTable + ".streak_seasonal_keys, excluded.streak_seasonal_keys), "
+                + "referral_seasonal_keys = " + maxFn + "(" + playersTable + ".referral_seasonal_keys, excluded.referral_seasonal_keys), "
+                + "claimed_streak_milestones = CASE WHEN " + older + " THEN " + playersTable + ".claimed_streak_milestones WHEN " + sameDate + " THEN (CASE WHEN excluded.total_streak_rewards > " + playersTable + ".total_streak_rewards OR excluded.completed_streak_cycles > " + playersTable + ".completed_streak_cycles THEN excluded.claimed_streak_milestones ELSE " + playersTable + ".claimed_streak_milestones END) ELSE excluded.claimed_streak_milestones END, "
+                + "claimed_referral_milestones = CASE WHEN " + older + " THEN " + playersTable + ".claimed_referral_milestones ELSE excluded.claimed_referral_milestones END, "
+                + "updated_at = excluded.updated_at";
+    }
 
+    private void upsertPlayersAndDays(Connection conn, List<PlayerRecord.Snapshot> snapshots, long now) throws SQLException {
         String daySqlDelta = switch (type) {
             case MYSQL, MARIADB -> "INSERT INTO " + daysTable + " (uuid, play_date, seconds, updated_at) VALUES (?, ?, ?, ?) "
                     + "ON DUPLICATE KEY UPDATE seconds = seconds + ?, updated_at = VALUES(updated_at)";
@@ -895,39 +1024,37 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
                     + "ON CONFLICT (uuid, notify_date) DO UPDATE SET updated_at = excluded.updated_at";
         };
 
-        try (PreparedStatement pStmt = conn.prepareStatement(playerSql);
-             PreparedStatement dDeltaStmt = conn.prepareStatement(daySqlDelta);
+        List<PlayerRecord.Snapshot> playtimeOnlySnaps = new ArrayList<>();
+        List<PlayerRecord.Snapshot> guardedStateSnaps = new ArrayList<>();
+        List<PlayerRecord.Snapshot> overwriteSnaps = new ArrayList<>();
+        for (PlayerRecord.Snapshot s : snapshots) {
+            if (type == StorageType.CLICKHOUSE || s.adminOverwrite()) {
+                overwriteSnaps.add(s);
+            } else if (s.stateDirty() || s.fullDaysSyncNeeded()) {
+                guardedStateSnaps.add(s);
+            } else {
+                playtimeOnlySnaps.add(s);
+            }
+        }
+
+        if (!playtimeOnlySnaps.isEmpty()) {
+            executePlayerBatch(conn, playerUpsertSql(PlayerUpsertMode.PLAYTIME_ONLY), playtimeOnlySnaps, now);
+        }
+        if (!guardedStateSnaps.isEmpty()) {
+            executePlayerBatch(conn, playerUpsertSql(PlayerUpsertMode.GUARDED_STATE), guardedStateSnaps, now);
+        }
+        if (!overwriteSnaps.isEmpty()) {
+            executePlayerBatch(conn, playerUpsertSql(PlayerUpsertMode.OVERWRITE), overwriteSnaps, now);
+        }
+
+        try (PreparedStatement dDeltaStmt = conn.prepareStatement(daySqlDelta);
              PreparedStatement dAbsStmt = conn.prepareStatement(daySqlAbsolute);
              PreparedStatement nStmt = conn.prepareStatement(notifySql)) {
             boolean hasDeltaBatch = false;
             boolean hasAbsBatch = false;
+            boolean hasNotifyBatch = false;
             for (PlayerRecord.Snapshot s : snapshots) {
                 String uuidStr = s.uuid().toString();
-                pStmt.setString(1, uuidStr);
-                pStmt.setString(2, s.name() == null || s.name().isBlank() ? "Unknown" : s.name());
-                pStmt.setInt(3, s.currentStreak());
-                pStmt.setInt(4, s.longestStreak());
-                pStmt.setInt(5, s.totalQualifiedDays());
-                pStmt.setInt(6, s.completedStreakCycles());
-                pStmt.setInt(7, s.totalStreakRewardsClaimed());
-                pStmt.setInt(8, s.totalReferralRewardsClaimed());
-                pStmt.setString(9, dateString(s.lastProcessedDate()));
-                pStmt.setString(10, dateString(s.lastQualifiedDate()));
-                pStmt.setString(11, s.pendingRewardId());
-                if (type == StorageType.CLICKHOUSE) {
-                    pStmt.setInt(12, s.rewardAttempted() ? 1 : 0);
-                    pStmt.setInt(13, s.referralMilestoneClaimed() ? 1 : 0);
-                } else {
-                    pStmt.setBoolean(12, s.rewardAttempted());
-                    pStmt.setBoolean(13, s.referralMilestoneClaimed());
-                }
-                pStmt.setInt(14, s.streakSeasonalKeys());
-                pStmt.setInt(15, s.referralSeasonalKeys());
-                pStmt.setString(16, joinIntSet(s.claimedStreakMilestones()));
-                pStmt.setString(17, joinIntSet(s.claimedReferralMilestones()));
-                pStmt.setLong(18, now);
-                pStmt.addBatch();
-
                 if (s.fullDaysSyncNeeded() || type == StorageType.CLICKHOUSE) {
                     for (Map.Entry<LocalDate, Long> day : s.dailySeconds().entrySet()) {
                         dAbsStmt.setString(1, uuidStr);
@@ -958,17 +1085,52 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
                     nStmt.setString(2, notifyDate.toString());
                     nStmt.setLong(3, now);
                     nStmt.addBatch();
+                    hasNotifyBatch = true;
                 }
             }
 
-            pStmt.executeBatch();
             if (hasAbsBatch) {
                 dAbsStmt.executeBatch();
             }
             if (hasDeltaBatch) {
                 dDeltaStmt.executeBatch();
             }
-            nStmt.executeBatch();
+            if (hasNotifyBatch) {
+                nStmt.executeBatch();
+            }
+        }
+    }
+
+    private void executePlayerBatch(Connection conn, String sql, List<PlayerRecord.Snapshot> snapshots, long now) throws SQLException {
+        try (PreparedStatement pStmt = conn.prepareStatement(sql)) {
+            for (PlayerRecord.Snapshot s : snapshots) {
+                String uuidStr = s.uuid().toString();
+                pStmt.setString(1, uuidStr);
+                pStmt.setString(2, s.name() == null || s.name().isBlank() ? "Unknown" : s.name());
+                pStmt.setInt(3, s.currentStreak());
+                pStmt.setInt(4, s.longestStreak());
+                pStmt.setInt(5, s.totalQualifiedDays());
+                pStmt.setInt(6, s.completedStreakCycles());
+                pStmt.setInt(7, s.totalStreakRewardsClaimed());
+                pStmt.setInt(8, s.totalReferralRewardsClaimed());
+                pStmt.setString(9, dateString(s.lastProcessedDate()));
+                pStmt.setString(10, dateString(s.lastQualifiedDate()));
+                pStmt.setString(11, s.pendingRewardId());
+                if (type == StorageType.CLICKHOUSE) {
+                    pStmt.setInt(12, s.rewardAttempted() ? 1 : 0);
+                    pStmt.setInt(13, s.referralMilestoneClaimed() ? 1 : 0);
+                } else {
+                    pStmt.setBoolean(12, s.rewardAttempted());
+                    pStmt.setBoolean(13, s.referralMilestoneClaimed());
+                }
+                pStmt.setInt(14, s.streakSeasonalKeys());
+                pStmt.setInt(15, s.referralSeasonalKeys());
+                pStmt.setString(16, joinIntSet(s.claimedStreakMilestones()));
+                pStmt.setString(17, joinIntSet(s.claimedReferralMilestones()));
+                pStmt.setLong(18, now);
+                pStmt.addBatch();
+            }
+            pStmt.executeBatch();
         }
     }
 

@@ -25,8 +25,8 @@ processing:
   check-interval-seconds: 60
   # Background async auto-save interval in seconds (minimum 10).
   auto-save-interval-seconds: 60
-  # Grace seconds after midnight before rolling over yesterday's streaks (lets proxy servers flush).
-  rollover-delay-seconds: 15
+  # Grace seconds after midnight before rolling over yesterday's streaks (automatically >= auto-save-interval-seconds + 15).
+  rollover-delay-seconds: 75
   # Use a silent feedback sink when dispatching commands instead of Bukkit console feedback (enable if plugins spam console).
   silent-command-dispatch: false
 
@@ -106,3 +106,36 @@ database:
     password: ""
     auth-source: "admin"
     collection-prefix: "kzdailyrewards_"
+
+# Optional Discord webhook notifications (if webhook-url is blank, falls back to env KZ_DISCORD_WEBHOOK)
+discord:
+  enabled: false
+  webhook-url: ""
+  username: "KzDailyRewards"
+  avatar-url: ""
+  events:
+    daily-streak:
+      enabled: true
+      title: "Daily Streak Milestone!"
+      description: "**{player}** unlocked Day **{day}** ({reward}) — Streak: **{streak}**!"
+      color: "#FFD700"
+    referral-milestone:
+      enabled: true
+      title: "Referral Milestone Reached!"
+      description: "**{player}** reached referral milestone **{milestone}** ({reward}) — Total referrals: **{referral_total}**!"
+      color: "#57F287"
+    guild-daily:
+      enabled: true
+      title: "Guild Daily Goal Completed!"
+      description: "Guild **{guild_name}** (`#{guild_id}`) completed today's goal (**{guild_qualified}/{guild_goal}**, streak **{guild_streak}**)."
+      color: "#E91E63"
+    guild-streak:
+      enabled: true
+      title: "Guild Streak Milestone!"
+      description: "Guild **{guild_name}** (`#{guild_id}`) reached guild streak Day **{milestone}** ({reward})!"
+      color: "#9B59B6"
+    guild-size:
+      enabled: true
+      title: "Guild Size Milestone!"
+      description: "Guild **{guild_name}** (`#{guild_id}`) reached **{guild_size}** members ({reward})!"
+      color: "#3498DB"

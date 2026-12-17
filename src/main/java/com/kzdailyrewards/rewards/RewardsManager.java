@@ -4,6 +4,7 @@ import com.kzdailyrewards.config.GuildRewardConfig;
 import com.kzdailyrewards.config.RewardConfig;
 import com.kzdailyrewards.daily.PlayerSessionTracker;
 import com.kzdailyrewards.integration.BMCGuildsHook;
+import com.kzdailyrewards.integration.DiscordWebhookClient;
 import com.kzdailyrewards.integration.EconomyHook;
 import com.kzdailyrewards.model.GuildRecord;
 import com.kzdailyrewards.model.PlayerRecord;
@@ -35,6 +36,7 @@ public final class RewardsManager {
     private final RewardService rewardService;
     private final StreakProcessor streakProcessor;
     private final GuildRewardProcessor guildProcessor;
+    private final DiscordWebhookClient discordWebhook;
     private final ReentrantLock processingLock = new ReentrantLock();
 
     private volatile RewardConfig rewardConfig;
@@ -55,6 +57,7 @@ public final class RewardsManager {
         this.tracker = tracker;
         this.state = store.getState();
         this.guildsHook = guildsHook;
+        this.discordWebhook = new DiscordWebhookClient(plugin);
         this.rewardConfig = RewardConfig.load(plugin);
         this.guildRewardConfig = GuildRewardConfig.load(plugin);
         this.rewardService = new RewardService(
@@ -62,6 +65,7 @@ public final class RewardsManager {
                 store,
                 guildsHook,
                 economyHook,
+                discordWebhook,
                 this::getRewardConfig,
                 this::isRunning
         );
@@ -79,6 +83,7 @@ public final class RewardsManager {
                 store,
                 rewardService,
                 guildsHook,
+                discordWebhook,
                 this::getRewardConfig,
                 this::getGuildRewardConfig,
                 this::isRunning
@@ -163,7 +168,9 @@ public final class RewardsManager {
 
         boolean savedAny = false;
         LocalDateTime nowDt = LocalDateTime.now(tracker.getZoneId());
-        long delaySeconds = Math.max(0L, plugin.getConfig().getLong("processing.rollover-delay-seconds", 15L));
+        long autoSaveSeconds = Math.max(10L, plugin.getConfig().getLong("processing.auto-save-interval-seconds", 60L));
+        long configuredDelay = plugin.getConfig().getLong("processing.rollover-delay-seconds", autoSaveSeconds + 15L);
+        long delaySeconds = Math.max(autoSaveSeconds + 15L, configuredDelay);
         LocalDate cutoffDate = nowDt.toLocalTime().toSecondOfDay() < delaySeconds
                 ? nowDt.toLocalDate().minusDays(2)
                 : nowDt.toLocalDate().minusDays(1);
@@ -223,7 +230,6 @@ public final class RewardsManager {
                     return savedAny;
                 }
                 guildProcessor.processDate(date);
-                state.setLastGuildProcessedDate(date);
 
                 LocalDate prev = state.getLastProcessedDate();
                 state.setLastProcessedDate(date);
@@ -272,6 +278,7 @@ public final class RewardsManager {
         plugin.reloadConfig();
         store.reloadNetworkSettings();
         tracker.reloadSettings();
+        discordWebhook.reload(plugin.getConfig());
         rewardConfig = RewardConfig.load(plugin);
         guildRewardConfig = GuildRewardConfig.load(plugin);
         if (guildsHook != null) {
@@ -348,6 +355,7 @@ public final class RewardsManager {
             if (clamped > record.getLongestStreak()) {
                 record.setLongestStreak(clamped);
             }
+            record.markAdminOverwrite();
         }
         store.saveAsync();
     }
@@ -360,9 +368,14 @@ public final class RewardsManager {
         synchronized (record) {
             record.setCurrentStreak(0);
             record.clearClaimedStreakMilestones();
+            record.markAdminOverwrite();
         }
         store.saveAsync();
         return true;
+    }
+
+    public DiscordWebhookClient getDiscordWebhook() {
+        return discordWebhook;
     }
 
     public RewardService getRewardService() {
@@ -519,6 +532,7 @@ public final class RewardsManager {
             if (clamped > record.getLongestStreak()) {
                 record.setLongestStreak(clamped);
             }
+            record.markAdminOverwrite();
         }
         store.saveAsync();
     }
@@ -535,6 +549,7 @@ public final class RewardsManager {
             if (updated > record.getLongestStreak()) {
                 record.setLongestStreak(updated);
             }
+            record.markAdminOverwrite();
         }
         store.saveAsync();
         return updated;
@@ -548,6 +563,7 @@ public final class RewardsManager {
         synchronized (record) {
             record.setCurrentStreak(0);
             record.clearClaimedStreakMilestones();
+            record.markAdminOverwrite();
         }
         store.saveAsync();
     }
@@ -563,6 +579,7 @@ public final class RewardsManager {
             }
             record.setPendingRewardId(null);
             record.setRewardAttempted(false);
+            record.markAdminOverwrite();
         }
         store.saveAsync();
         return true;

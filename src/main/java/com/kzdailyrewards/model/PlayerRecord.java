@@ -38,7 +38,10 @@ public final class PlayerRecord {
 
     private long changeVersion;
     private long savedVersion;
+    private long stateVersion;
+    private long savedStateVersion;
     private boolean fullDaysSyncNeeded;
+    private boolean adminOverwrite;
 
     public PlayerRecord(UUID uuid, String name) {
         this.uuid = uuid;
@@ -112,11 +115,21 @@ public final class PlayerRecord {
         return currentStreak;
     }
 
+    private void markStateChanged() {
+        stateVersion++;
+        changeVersion++;
+    }
+
+    public synchronized void markAdminOverwrite() {
+        this.adminOverwrite = true;
+        markStateChanged();
+    }
+
     public synchronized void setCurrentStreak(int currentStreak) {
         int clamped = Math.max(0, currentStreak);
         if (clamped != this.currentStreak) {
             this.currentStreak = clamped;
-            changeVersion++;
+            markStateChanged();
         }
     }
 
@@ -128,7 +141,7 @@ public final class PlayerRecord {
         int clamped = Math.max(0, longestStreak);
         if (clamped != this.longestStreak) {
             this.longestStreak = clamped;
-            changeVersion++;
+            markStateChanged();
         }
     }
 
@@ -139,7 +152,7 @@ public final class PlayerRecord {
     public synchronized void setLastProcessedDate(LocalDate lastProcessedDate) {
         if (lastProcessedDate == null ? this.lastProcessedDate != null : !lastProcessedDate.equals(this.lastProcessedDate)) {
             this.lastProcessedDate = lastProcessedDate;
-            changeVersion++;
+            markStateChanged();
         }
     }
 
@@ -150,7 +163,7 @@ public final class PlayerRecord {
     public synchronized void setLastQualifiedDate(LocalDate lastQualifiedDate) {
         if (lastQualifiedDate == null ? this.lastQualifiedDate != null : !lastQualifiedDate.equals(this.lastQualifiedDate)) {
             this.lastQualifiedDate = lastQualifiedDate;
-            changeVersion++;
+            markStateChanged();
         }
     }
 
@@ -161,7 +174,7 @@ public final class PlayerRecord {
     public synchronized void setPendingRewardId(String pendingRewardId) {
         if (pendingRewardId == null ? this.pendingRewardId != null : !pendingRewardId.equals(this.pendingRewardId)) {
             this.pendingRewardId = pendingRewardId;
-            changeVersion++;
+            markStateChanged();
         }
     }
 
@@ -172,7 +185,7 @@ public final class PlayerRecord {
     public synchronized void setRewardAttempted(boolean rewardAttempted) {
         if (rewardAttempted != this.rewardAttempted) {
             this.rewardAttempted = rewardAttempted;
-            changeVersion++;
+            markStateChanged();
         }
     }
 
@@ -183,7 +196,7 @@ public final class PlayerRecord {
     public synchronized void setReferralMilestoneClaimed(boolean referralMilestoneClaimed) {
         if (referralMilestoneClaimed != this.referralMilestoneClaimed) {
             this.referralMilestoneClaimed = referralMilestoneClaimed;
-            changeVersion++;
+            markStateChanged();
         }
     }
 
@@ -195,7 +208,7 @@ public final class PlayerRecord {
         int clamped = Math.max(0, streakSeasonalKeys);
         if (clamped != this.streakSeasonalKeys) {
             this.streakSeasonalKeys = clamped;
-            changeVersion++;
+            markStateChanged();
         }
     }
 
@@ -207,7 +220,7 @@ public final class PlayerRecord {
         int clamped = Math.max(0, referralSeasonalKeys);
         if (clamped != this.referralSeasonalKeys) {
             this.referralSeasonalKeys = clamped;
-            changeVersion++;
+            markStateChanged();
         }
     }
 
@@ -217,7 +230,7 @@ public final class PlayerRecord {
 
     public synchronized boolean markStreakMilestoneClaimed(int day) {
         if (claimedStreakMilestones.add(day)) {
-            changeVersion++;
+            markStateChanged();
             return true;
         }
         return false;
@@ -226,7 +239,7 @@ public final class PlayerRecord {
     public synchronized void clearClaimedStreakMilestones() {
         if (!claimedStreakMilestones.isEmpty()) {
             claimedStreakMilestones.clear();
-            changeVersion++;
+            markStateChanged();
         }
     }
 
@@ -247,7 +260,7 @@ public final class PlayerRecord {
 
     public synchronized boolean markReferralMilestoneClaimed(int milestone) {
         if (claimedReferralMilestones.add(milestone)) {
-            changeVersion++;
+            markStateChanged();
             return true;
         }
         return false;
@@ -255,14 +268,14 @@ public final class PlayerRecord {
 
     public synchronized void unmarkReferralMilestoneClaimed(int milestone) {
         if (claimedReferralMilestones.remove(milestone)) {
-            changeVersion++;
+            markStateChanged();
         }
     }
 
     public synchronized void clearClaimedReferralMilestones() {
         if (!claimedReferralMilestones.isEmpty()) {
             claimedReferralMilestones.clear();
-            changeVersion++;
+            markStateChanged();
         }
     }
 
@@ -272,7 +285,7 @@ public final class PlayerRecord {
 
     public synchronized void incrementTotalQualifiedDays() {
         this.totalQualifiedDays++;
-        changeVersion++;
+        markStateChanged();
     }
 
     public synchronized int getCompletedStreakCycles() {
@@ -281,7 +294,7 @@ public final class PlayerRecord {
 
     public synchronized void incrementCompletedStreakCycles() {
         this.completedStreakCycles++;
-        changeVersion++;
+        markStateChanged();
     }
 
     public synchronized int getTotalStreakRewardsClaimed() {
@@ -290,7 +303,7 @@ public final class PlayerRecord {
 
     public synchronized void incrementTotalStreakRewardsClaimed() {
         this.totalStreakRewardsClaimed++;
-        changeVersion++;
+        markStateChanged();
     }
 
     public synchronized int getTotalReferralRewardsClaimed() {
@@ -299,7 +312,7 @@ public final class PlayerRecord {
 
     public synchronized void incrementTotalReferralRewardsClaimed() {
         this.totalReferralRewardsClaimed++;
-        changeVersion++;
+        markStateChanged();
     }
 
     public synchronized Set<Integer> getClaimedReferralMilestones() {
@@ -392,10 +405,11 @@ public final class PlayerRecord {
 
     public synchronized void markDirty() {
         fullDaysSyncNeeded = true;
+        adminOverwrite = true;
         for (QueuedReward qr : queuedRewards) {
             pendingEnqueueIds.add(qr.claimId());
         }
-        changeVersion++;
+        markStateChanged();
     }
 
     /**
@@ -436,6 +450,8 @@ public final class PlayerRecord {
         this.queuedRewards.addAll(r.queuedRewards());
         this.pendingEnqueueIds.clear();
         this.fullDaysSyncNeeded = false;
+        this.adminOverwrite = false;
+        this.savedStateVersion = this.stateVersion;
         if (this.unsavedDailyDeltas.isEmpty()) {
             this.savedVersion = this.changeVersion;
         }
@@ -552,7 +568,7 @@ public final class PlayerRecord {
     }
 
     public synchronized void markSaved(long version) {
-        markSaved(version, Map.of(), Set.of(), true);
+        markSaved(version, Map.of(), Set.of(), true, stateVersion, adminOverwrite);
     }
 
     public synchronized void markSaved(
@@ -560,6 +576,17 @@ public final class PlayerRecord {
             Map<LocalDate, Long> savedDeltas,
             Set<String> savedEnqueueIds,
             boolean wasFullDaysSync
+    ) {
+        markSaved(version, savedDeltas, savedEnqueueIds, wasFullDaysSync, stateVersion, adminOverwrite);
+    }
+
+    public synchronized void markSaved(
+            long version,
+            Map<LocalDate, Long> savedDeltas,
+            Set<String> savedEnqueueIds,
+            boolean wasFullDaysSync,
+            long savedStateVer,
+            boolean wasAdminOverwrite
     ) {
         for (Map.Entry<LocalDate, Long> entry : savedDeltas.entrySet()) {
             long consumed = entry.getValue();
@@ -583,6 +610,10 @@ public final class PlayerRecord {
         if (wasFullDaysSync) {
             fullDaysSyncNeeded = false;
         }
+        if (wasAdminOverwrite && savedStateVer == stateVersion) {
+            adminOverwrite = false;
+        }
+        savedStateVersion = Math.max(savedStateVersion, savedStateVer);
         if (unsavedDailyDeltas.isEmpty() && pendingEnqueueIds.isEmpty()) {
             savedVersion = version;
         } else {
@@ -598,6 +629,9 @@ public final class PlayerRecord {
                 new TreeMap<>(dailySeconds),
                 new TreeMap<>(unsavedDailyDeltas),
                 fullDaysSyncNeeded,
+                stateVersion != savedStateVersion,
+                adminOverwrite,
+                stateVersion,
                 Set.copyOf(qualificationNotificationsSent),
                 currentStreak,
                 longestStreak,
@@ -626,6 +660,9 @@ public final class PlayerRecord {
             Map<LocalDate, Long> dailySeconds,
             Map<LocalDate, Long> unsavedDailyDeltas,
             boolean fullDaysSyncNeeded,
+            boolean stateDirty,
+            boolean adminOverwrite,
+            long stateVersion,
             Set<LocalDate> qualificationNotifications,
             int currentStreak,
             int longestStreak,
@@ -646,5 +683,42 @@ public final class PlayerRecord {
             Set<String> pendingEnqueueIds,
             long version
     ) {
+        public Snapshot(
+                UUID uuid,
+                String name,
+                Map<LocalDate, Long> dailySeconds,
+                Map<LocalDate, Long> unsavedDailyDeltas,
+                boolean fullDaysSyncNeeded,
+                Set<LocalDate> qualificationNotifications,
+                int currentStreak,
+                int longestStreak,
+                int totalQualifiedDays,
+                int completedStreakCycles,
+                int totalStreakRewardsClaimed,
+                int totalReferralRewardsClaimed,
+                LocalDate lastProcessedDate,
+                LocalDate lastQualifiedDate,
+                String pendingRewardId,
+                boolean rewardAttempted,
+                boolean referralMilestoneClaimed,
+                int streakSeasonalKeys,
+                int referralSeasonalKeys,
+                Set<Integer> claimedStreakMilestones,
+                Set<Integer> claimedReferralMilestones,
+                List<QueuedReward> queuedRewards,
+                Set<String> pendingEnqueueIds,
+                long version
+        ) {
+            this(
+                    uuid, name, dailySeconds, unsavedDailyDeltas, fullDaysSyncNeeded,
+                    false, false, 0L,
+                    qualificationNotifications, currentStreak, longestStreak,
+                    totalQualifiedDays, completedStreakCycles, totalStreakRewardsClaimed,
+                    totalReferralRewardsClaimed, lastProcessedDate, lastQualifiedDate,
+                    pendingRewardId, rewardAttempted, referralMilestoneClaimed,
+                    streakSeasonalKeys, referralSeasonalKeys, claimedStreakMilestones,
+                    claimedReferralMilestones, queuedRewards, pendingEnqueueIds, version
+            );
+        }
     }
 }

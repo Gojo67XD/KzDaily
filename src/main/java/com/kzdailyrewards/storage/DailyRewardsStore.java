@@ -4,7 +4,7 @@ import com.kzdailyrewards.model.GuildRecord;
 import com.kzdailyrewards.model.PlayerRecord;
 import com.kzdailyrewards.model.PluginState;
 import com.kzdailyrewards.model.QueuedReward;
-import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.plugin.Plugin;
 
 import java.io.File;
 import java.time.LocalDate;
@@ -19,7 +19,7 @@ public final class DailyRewardsStore {
 
     private static final String JVM_NODE_SUFFIX = UUID.randomUUID().toString().substring(0, 8);
 
-    private final JavaPlugin plugin;
+    private final Plugin plugin;
     private final File unifiedYamlFile;
     private final ReentrantLock ioLock = new ReentrantLock();
     private final AtomicBoolean saveDirty = new AtomicBoolean(false);
@@ -32,7 +32,7 @@ public final class DailyRewardsStore {
     private volatile String serverId = "node-" + JVM_NODE_SUFFIX;
     private volatile boolean syncOnJoinQuit = true;
 
-    public DailyRewardsStore(JavaPlugin plugin) {
+    public DailyRewardsStore(Plugin plugin) {
         this.plugin = plugin;
         this.unifiedYamlFile = new File(plugin.getDataFolder(), "kzdailyrewards-data.yml");
         reloadNetworkSettings();
@@ -124,7 +124,6 @@ public final class DailyRewardsStore {
             state.getOnlineDates().addAll(loadedState.getOnlineDates());
             state.setTrackingStartDate(loadedState.getTrackingStartDate());
             state.setLastProcessedDate(loadedState.getLastProcessedDate());
-            state.setLastGuildProcessedDate(loadedState.getLastGuildProcessedDate());
             loaded = true;
 
             plugin.getLogger().info(
@@ -162,11 +161,7 @@ public final class DailyRewardsStore {
     public PlayerRecord getOrCreate(UUID uuid, String playerName) {
         PlayerRecord record = state.getPlayers().computeIfAbsent(
                 uuid,
-                key -> {
-                    PlayerRecord created = new PlayerRecord(key, playerName);
-                    created.markDirty();
-                    return created;
-                }
+                key -> new PlayerRecord(key, playerName)
         );
         record.setName(playerName);
         return record;

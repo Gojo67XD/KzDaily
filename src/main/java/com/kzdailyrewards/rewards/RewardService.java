@@ -3,6 +3,7 @@ package com.kzdailyrewards.rewards;
 import com.kzdailyrewards.config.GuildMultiplierSettings;
 import com.kzdailyrewards.config.RewardConfig;
 import com.kzdailyrewards.integration.BMCGuildsHook;
+import com.kzdailyrewards.integration.DiscordWebhookClient;
 import com.kzdailyrewards.integration.EconomyHook;
 import com.kzdailyrewards.model.PlayerRecord;
 import com.kzdailyrewards.model.PluginState;
@@ -15,7 +16,7 @@ import org.bukkit.Material;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.plugin.Plugin;
 
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -39,20 +40,22 @@ public final class RewardService {
     private static final long COMMAND_DISPATCH_TIMEOUT_MILLIS = 15_000L;
     private static final long GUILD_FETCH_TIMEOUT_MILLIS = 5_000L;
 
-    private final JavaPlugin plugin;
+    private final Plugin plugin;
     private final DailyRewardsStore store;
     private final PluginState state;
     private final BMCGuildsHook guildsHook;
     private final EconomyHook economyHook;
+    private final DiscordWebhookClient discordWebhook;
     private final Supplier<RewardConfig> rewardConfigSupplier;
     private final BooleanSupplier runningCheck;
     private final Set<String> deliveringClaims = ConcurrentHashMap.newKeySet();
 
     public RewardService(
-            JavaPlugin plugin,
+            Plugin plugin,
             DailyRewardsStore store,
             BMCGuildsHook guildsHook,
             EconomyHook economyHook,
+            DiscordWebhookClient discordWebhook,
             Supplier<RewardConfig> rewardConfigSupplier,
             BooleanSupplier runningCheck
     ) {
@@ -61,6 +64,7 @@ public final class RewardService {
         this.state = store.getState();
         this.guildsHook = guildsHook;
         this.economyHook = economyHook;
+        this.discordWebhook = discordWebhook;
         this.rewardConfigSupplier = rewardConfigSupplier;
         this.runningCheck = runningCheck;
     }
@@ -79,6 +83,8 @@ public final class RewardService {
                 : rewardConfig.getGuildMultipliers();
         GuildMultiplierSettings.MultiplierBreakdown breakdown =
                 resolvePlayerBreakdown(uuid, multSettings, reward.applyGuildMultiplier());
+        GuildMultiplierSettings.MultiplierBreakdown effective =
+                reward.applyGuildMultiplier() ? breakdown : GuildMultiplierSettings.MultiplierBreakdown.none();
 
         String playerName;
         int currentStreak;
@@ -115,8 +121,6 @@ public final class RewardService {
             playerName = record.getName();
             currentStreak = record.getCurrentStreak();
 
-            GuildMultiplierSettings.MultiplierBreakdown effective =
-                    reward.applyGuildMultiplier() ? breakdown : GuildMultiplierSettings.MultiplierBreakdown.none();
             GuildMultiplierSettings.TemplateVars vars = reward.varsFor(uuid, playerName, currentStreak, false);
 
             if (reward.applyGuildMultiplier()) {
@@ -179,6 +183,7 @@ public final class RewardService {
                 plugin.getLogger().info(
                         "Queued Day " + reward.milestone() + " reward for " + playerName + " until next login."
                 );
+                sendDailyStreakWebhook(playerName, reward, currentStreak, bonusRolls, effective);
                 return true;
             }
 
@@ -253,7 +258,28 @@ public final class RewardService {
                         + ") accepted for " + playerName + " on " + date
                         + (bonusRolls > 0 ? " [+" + bonusRolls + " guild bonus roll(s)]" : "") + "."
         );
+        sendDailyStreakWebhook(playerName, reward, currentStreak, bonusRolls, effective);
         return true;
+    }
+
+    private void sendDailyStreakWebhook(
+            String playerName,
+            RewardDefinition reward,
+            int currentStreak,
+            int bonusRolls,
+            GuildMultiplierSettings.MultiplierBreakdown effective
+    ) {
+        if (discordWebhook == null) {
+            return;
+        }
+        discordWebhook.sendEvent("daily-streak", Map.of(
+                "player", playerName == null ? "Unknown" : playerName,
+                "day", Integer.toString(reward.milestone()),
+                "reward", reward.name(),
+                "streak", Integer.toString(currentStreak),
+                "bonus_rolls", Integer.toString(bonusRolls),
+                "multiplier", String.format(java.util.Locale.ROOT, "%.2f", effective.totalMultiplier())
+        ));
     }
 
     public boolean grantManualReward(Player target, RewardDefinition reward) {

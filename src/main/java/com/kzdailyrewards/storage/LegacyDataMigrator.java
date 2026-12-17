@@ -5,7 +5,7 @@ import com.kzdailyrewards.model.PlayerRecord;
 import com.kzdailyrewards.model.PluginState;
 import com.kzdailyrewards.model.QueuedReward;
 import org.bukkit.configuration.file.YamlConfiguration;
-import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.plugin.Plugin;
 
 import java.io.File;
 import java.io.IOException;
@@ -70,7 +70,7 @@ public final class LegacyDataMigrator {
     }
 
     public static MigrationResult migrateIfNeeded(
-            JavaPlugin plugin,
+            Plugin plugin,
             File pluginDataFolder,
             StorageType activeStorageType,
             File activeDataFile,
@@ -235,8 +235,6 @@ public final class LegacyDataMigrator {
                         state.setTrackingStartDate(date);
                     } else if ("last_processed_date".equals(key)) {
                         state.setLastProcessedDate(date);
-                    } else if ("last_guild_processed_date".equals(key)) {
-                        state.setLastGuildProcessedDate(date);
                     }
                 }
             }
@@ -399,10 +397,6 @@ public final class LegacyDataMigrator {
         if (source.getLastProcessedDate() != null
                 && (target.getLastProcessedDate() == null || source.getLastProcessedDate().isAfter(target.getLastProcessedDate()))) {
             target.setLastProcessedDate(source.getLastProcessedDate());
-        }
-        if (source.getLastGuildProcessedDate() != null
-                && (target.getLastGuildProcessedDate() == null || source.getLastGuildProcessedDate().isAfter(target.getLastGuildProcessedDate()))) {
-            target.setLastGuildProcessedDate(source.getLastGuildProcessedDate());
         }
         target.getOnlineDates().addAll(source.getOnlineDates());
 

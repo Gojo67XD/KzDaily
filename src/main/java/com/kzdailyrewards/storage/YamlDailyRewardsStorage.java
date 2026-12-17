@@ -7,7 +7,7 @@ import com.kzdailyrewards.model.QueuedReward;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.YamlConfiguration;
-import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.plugin.Plugin;
 
 import java.io.File;
 import java.io.IOException;
@@ -35,12 +35,12 @@ import java.util.logging.Level;
 
 public final class YamlDailyRewardsStorage implements DailyRewardsBackend {
 
-    private final JavaPlugin plugin;
+    private final Plugin plugin;
     private final File dataFile;
     private final Set<String> localLocks = ConcurrentHashMap.newKeySet();
     private final Map<String, Long> localLeases = new ConcurrentHashMap<>();
 
-    public YamlDailyRewardsStorage(JavaPlugin plugin, File dataFile) {
+    public YamlDailyRewardsStorage(Plugin plugin, File dataFile) {
         this.plugin = plugin;
         this.dataFile = dataFile;
     }
@@ -76,11 +76,6 @@ public final class YamlDailyRewardsStorage implements DailyRewardsBackend {
         LocalDate processed = readDate(yaml, "last-processed-date");
         if (processed != null) {
             state.setLastProcessedDate(processed);
-        }
-
-        LocalDate guildProcessed = readDate(yaml, "last-guild-processed-date");
-        if (guildProcessed != null) {
-            state.setLastGuildProcessedDate(guildProcessed);
         }
 
         ConfigurationSection dates = yaml.getConfigurationSection("online-dates");
@@ -270,7 +265,6 @@ public final class YamlDailyRewardsStorage implements DailyRewardsBackend {
         YamlConfiguration yaml = new YamlConfiguration();
         yaml.set("tracking-start-date", dateString(state.getTrackingStartDate()));
         yaml.set("last-processed-date", dateString(state.getLastProcessedDate()));
-        yaml.set("last-guild-processed-date", dateString(state.getLastGuildProcessedDate()));
 
         for (LocalDate date : Set.copyOf(state.getOnlineDates())) {
             yaml.set("online-dates." + date, true);

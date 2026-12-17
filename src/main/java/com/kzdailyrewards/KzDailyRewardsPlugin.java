@@ -73,6 +73,7 @@ public final class KzDailyRewardsPlugin extends JavaPlugin {
                             this,
                             store,
                             rewardsManager.getRewardService(),
+                            rewardsManager.getDiscordWebhook(),
                             rewardsManager::getRewardConfig
                     ),
                     this

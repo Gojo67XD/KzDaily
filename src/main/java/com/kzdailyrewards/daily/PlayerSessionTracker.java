@@ -7,7 +7,7 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.GameMode;
 import org.bukkit.entity.Player;
-import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.plugin.Plugin;
 
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -25,7 +25,7 @@ public final class PlayerSessionTracker {
 
     public static final String AFK_BYPASS_PERMISSION = "kzdailyrewards.bypass.afk";
 
-    private final JavaPlugin plugin;
+    private final Plugin plugin;
     private final DailyRewardsStore store;
     private volatile ZoneId zone;
     private volatile long afkTimeoutSeconds;
@@ -67,7 +67,7 @@ public final class PlayerSessionTracker {
         }
     }
 
-    public PlayerSessionTracker(JavaPlugin plugin, DailyRewardsStore store) {
+    public PlayerSessionTracker(Plugin plugin, DailyRewardsStore store) {
         this.plugin = plugin;
         this.store = store;
         reloadSettings();

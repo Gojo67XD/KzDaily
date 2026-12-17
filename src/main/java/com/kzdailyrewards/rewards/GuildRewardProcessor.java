@@ -6,6 +6,7 @@ import com.kzdailyrewards.config.GuildRewardConfig;
 import com.kzdailyrewards.config.RewardConfig;
 import com.kzdailyrewards.daily.PlayerSessionTracker;
 import com.kzdailyrewards.integration.BMCGuildsHook;
+import com.kzdailyrewards.integration.DiscordWebhookClient;
 import com.kzdailyrewards.model.GuildRecord;
 import com.kzdailyrewards.model.PlayerRecord;
 import com.kzdailyrewards.storage.DailyRewardsStore;
@@ -17,6 +18,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -39,6 +41,7 @@ public final class GuildRewardProcessor {
     private final DailyRewardsStore store;
     private final RewardService rewardService;
     private final BMCGuildsHook guildsHook;
+    private final DiscordWebhookClient discordWebhook;
     private final Supplier<RewardConfig> rewardConfigSupplier;
     private final Supplier<GuildRewardConfig> guildConfigSupplier;
     private final BooleanSupplier runningCheck;
@@ -49,6 +52,7 @@ public final class GuildRewardProcessor {
             DailyRewardsStore store,
             RewardService rewardService,
             BMCGuildsHook guildsHook,
+            DiscordWebhookClient discordWebhook,
             Supplier<RewardConfig> rewardConfigSupplier,
             Supplier<GuildRewardConfig> guildConfigSupplier,
             BooleanSupplier runningCheck
@@ -58,6 +62,7 @@ public final class GuildRewardProcessor {
         this.store = store;
         this.rewardService = rewardService;
         this.guildsHook = guildsHook;
+        this.discordWebhook = discordWebhook;
         this.rewardConfigSupplier = rewardConfigSupplier;
         this.guildConfigSupplier = guildConfigSupplier;
         this.runningCheck = runningCheck;
@@ -99,6 +104,10 @@ public final class GuildRewardProcessor {
             }
             LocalDate lastProcessed = record.getLastProcessedDate();
             if (lastProcessed != null && !date.isAfter(lastProcessed)) {
+                continue;
+            }
+            if (!store.tryClaimLock("guild_rollover:" + guild.guildId() + ":" + date)) {
+                store.reloadGuild(guild.guildId());
                 continue;
             }
 
@@ -159,6 +168,7 @@ public final class GuildRewardProcessor {
                             || !dailyEntry.items().isEmpty() || dailyEntry.money() > 0.0)
                     && store.tryClaimLock(dailyLockKey)) {
                 dispatchGuildReward(
+                        "guild-daily",
                         guild,
                         record,
                         dailyLockKey,
@@ -181,6 +191,7 @@ public final class GuildRewardProcessor {
                 record.markStreakMilestoneClaimed(newStreak);
                 store.saveGuildNow(guild.guildId());
                 dispatchGuildReward(
+                        "guild-streak",
                         guild,
                         record,
                         streakLockKey,
@@ -298,6 +309,7 @@ public final class GuildRewardProcessor {
                     }
                     unlockedCount++;
                     dispatchGuildReward(
+                            "guild-size",
                             guild,
                             record,
                             sizeLockKey,
@@ -346,6 +358,7 @@ public final class GuildRewardProcessor {
     }
 
     private void dispatchGuildReward(
+            String webhookEventKey,
             BMCGuildsHook.GuildSnapshot guild,
             GuildRecord record,
             String claimPrefix,
@@ -457,6 +470,20 @@ public final class GuildRewardProcessor {
 
         record.incrementRewardsGranted();
         store.saveAsync();
+
+        if (discordWebhook != null && webhookEventKey != null) {
+            discordWebhook.sendEvent(webhookEventKey, Map.of(
+                    "guild_id", Long.toString(guild.guildId()),
+                    "guild_name", guild.name(),
+                    "guild_size", Integer.toString(guild.memberCount()),
+                    "guild_streak", Integer.toString(guildStreak),
+                    "guild_qualified", Integer.toString(qualifiedMembersCount),
+                    "guild_goal", Integer.toString(goalCount),
+                    "milestone", Integer.toString(entry.milestone()),
+                    "reward", entry.name(),
+                    "leader", leaderName
+            ));
+        }
     }
 
     private boolean isKnownServerPlayer(UUID uuid) {

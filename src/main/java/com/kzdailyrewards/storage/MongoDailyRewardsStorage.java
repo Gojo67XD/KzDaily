@@ -20,7 +20,7 @@ import com.mongodb.client.model.Updates;
 import com.mongodb.client.model.WriteModel;
 import org.bson.Document;
 import org.bson.conversions.Bson;
-import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.plugin.Plugin;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -35,7 +35,7 @@ import java.util.UUID;
 
 public final class MongoDailyRewardsStorage implements DailyRewardsBackend {
 
-    private final JavaPlugin plugin;
+    private final Plugin plugin;
     private final String metaCollectionName;
     private final String playersCollectionName;
     private final String guildsCollectionName;
@@ -46,7 +46,7 @@ public final class MongoDailyRewardsStorage implements DailyRewardsBackend {
     private MongoCollection<Document> guildsCollection;
     private MongoCollection<Document> locksCollection;
 
-    public MongoDailyRewardsStorage(JavaPlugin plugin) {
+    public MongoDailyRewardsStorage(Plugin plugin) {
         this.plugin = plugin;
         String prefix = plugin.getConfig().getString("database.mongodb.collection-prefix", "kzdailyrewards_");
         if (prefix == null) {
@@ -107,7 +107,6 @@ public final class MongoDailyRewardsStorage implements DailyRewardsBackend {
         if (metaDoc != null) {
             state.setTrackingStartDate(parseDate(metaDoc.getString("tracking_start_date")));
             state.setLastProcessedDate(parseDate(metaDoc.getString("last_processed_date")));
-            state.setLastGuildProcessedDate(parseDate(metaDoc.getString("last_guild_processed_date")));
             List<String> dates = metaDoc.getList("online_dates", String.class);
             if (dates != null) {
                 for (String d : dates) {
@@ -296,7 +295,6 @@ public final class MongoDailyRewardsStorage implements DailyRewardsBackend {
         List<Bson> metaOps = new ArrayList<>();
         metaOps.add(Updates.set("tracking_start_date", dateString(state.getTrackingStartDate())));
         metaOps.add(Updates.set("last_processed_date", dateString(state.getLastProcessedDate())));
-        metaOps.add(Updates.set("last_guild_processed_date", dateString(state.getLastGuildProcessedDate())));
         if (!onlineDates.isEmpty()) {
             metaOps.add(Updates.addEachToSet("online_dates", onlineDates));
         }
@@ -404,21 +402,39 @@ public final class MongoDailyRewardsStorage implements DailyRewardsBackend {
                 List<String> notifications = s.qualificationNotifications().stream().map(LocalDate::toString).toList();
                 ops.add(Updates.addEachToSet("qualification_notifications", notifications));
             }
-            ops.add(Updates.set("current_streak", s.currentStreak()));
-            ops.add(Updates.set("longest_streak", s.longestStreak()));
-            ops.add(Updates.set("total_qualified_days", s.totalQualifiedDays()));
-            ops.add(Updates.set("completed_streak_cycles", s.completedStreakCycles()));
-            ops.add(Updates.set("total_streak_rewards", s.totalStreakRewardsClaimed()));
-            ops.add(Updates.set("total_referral_rewards", s.totalReferralRewardsClaimed()));
-            ops.add(Updates.set("last_processed_date", dateString(s.lastProcessedDate())));
-            ops.add(Updates.set("last_qualified_date", dateString(s.lastQualifiedDate())));
-            ops.add(Updates.set("pending_reward_id", s.pendingRewardId()));
-            ops.add(Updates.set("reward_attempted", s.rewardAttempted()));
-            ops.add(Updates.set("referral_milestone_claimed", s.referralMilestoneClaimed()));
-            ops.add(Updates.set("streak_seasonal_keys", s.streakSeasonalKeys()));
-            ops.add(Updates.set("referral_seasonal_keys", s.referralSeasonalKeys()));
-            ops.add(Updates.set("claimed_streak_milestones", new ArrayList<>(s.claimedStreakMilestones())));
-            ops.add(Updates.set("claimed_referral_milestones", new ArrayList<>(s.claimedReferralMilestones())));
+            if (s.stateDirty() || s.adminOverwrite()) {
+                ops.add(Updates.set("current_streak", s.currentStreak()));
+                ops.add(Updates.set("longest_streak", s.longestStreak()));
+                ops.add(Updates.set("total_qualified_days", s.totalQualifiedDays()));
+                ops.add(Updates.set("completed_streak_cycles", s.completedStreakCycles()));
+                ops.add(Updates.set("total_streak_rewards", s.totalStreakRewardsClaimed()));
+                ops.add(Updates.set("total_referral_rewards", s.totalReferralRewardsClaimed()));
+                ops.add(Updates.set("last_processed_date", dateString(s.lastProcessedDate())));
+                ops.add(Updates.set("last_qualified_date", dateString(s.lastQualifiedDate())));
+                ops.add(Updates.set("pending_reward_id", s.pendingRewardId()));
+                ops.add(Updates.set("reward_attempted", s.rewardAttempted()));
+                ops.add(Updates.set("referral_milestone_claimed", s.referralMilestoneClaimed()));
+                ops.add(Updates.set("streak_seasonal_keys", s.streakSeasonalKeys()));
+                ops.add(Updates.set("referral_seasonal_keys", s.referralSeasonalKeys()));
+                ops.add(Updates.set("claimed_streak_milestones", new ArrayList<>(s.claimedStreakMilestones())));
+                ops.add(Updates.set("claimed_referral_milestones", new ArrayList<>(s.claimedReferralMilestones())));
+            } else {
+                ops.add(Updates.setOnInsert("current_streak", 0));
+                ops.add(Updates.setOnInsert("longest_streak", 0));
+                ops.add(Updates.setOnInsert("total_qualified_days", 0));
+                ops.add(Updates.setOnInsert("completed_streak_cycles", 0));
+                ops.add(Updates.setOnInsert("total_streak_rewards", 0));
+                ops.add(Updates.setOnInsert("total_referral_rewards", 0));
+                ops.add(Updates.setOnInsert("last_processed_date", null));
+                ops.add(Updates.setOnInsert("last_qualified_date", null));
+                ops.add(Updates.setOnInsert("pending_reward_id", null));
+                ops.add(Updates.setOnInsert("reward_attempted", false));
+                ops.add(Updates.setOnInsert("referral_milestone_claimed", false));
+                ops.add(Updates.setOnInsert("streak_seasonal_keys", 0));
+                ops.add(Updates.setOnInsert("referral_seasonal_keys", 0));
+                ops.add(Updates.setOnInsert("claimed_streak_milestones", List.of()));
+                ops.add(Updates.setOnInsert("claimed_referral_milestones", List.of()));
+            }
             if (!s.pendingEnqueueIds().isEmpty()) {
                 List<Document> toAdd = s.queuedRewards().stream()
                         .filter(q -> s.pendingEnqueueIds().contains(q.claimId()))
@@ -440,7 +456,9 @@ public final class MongoDailyRewardsStorage implements DailyRewardsBackend {
                         snap.version(),
                         snap.unsavedDailyDeltas(),
                         snap.pendingEnqueueIds(),
-                        snap.fullDaysSyncNeeded()
+                        snap.fullDaysSyncNeeded(),
+                        snap.stateVersion(),
+                        snap.adminOverwrite()
                 );
             }
         }

@@ -6,7 +6,7 @@ import com.kzdailyrewards.model.PlayerRecord;
 import com.kzdailyrewards.model.PluginState;
 import com.kzdailyrewards.model.RewardDefinition;
 import com.kzdailyrewards.storage.DailyRewardsStore;
-import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.plugin.Plugin;
 
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -18,7 +18,7 @@ import java.util.function.Supplier;
 
 public final class StreakProcessor {
 
-    private final JavaPlugin plugin;
+    private final Plugin plugin;
     private final PlayerSessionTracker tracker;
     private final DailyRewardsStore store;
     private final PluginState state;
@@ -27,7 +27,7 @@ public final class StreakProcessor {
     private final BooleanSupplier runningCheck;
 
     public StreakProcessor(
-            JavaPlugin plugin,
+            Plugin plugin,
             PlayerSessionTracker tracker,
             DailyRewardsStore store,
             RewardService rewardService,

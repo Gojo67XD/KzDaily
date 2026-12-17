@@ -24,6 +24,7 @@ public final class GuildRecord {
 
     private long changeVersion;
     private long savedVersion;
+    private boolean adminOverwrite;
 
     public GuildRecord(long guildId, String name) {
         this.guildId = guildId;
@@ -212,6 +213,11 @@ public final class GuildRecord {
         changeVersion++;
     }
 
+    public synchronized void markAdminOverwrite() {
+        this.adminOverwrite = true;
+        changeVersion++;
+    }
+
     /**
      * Replaces DB-backed fields from a freshly loaded remote GuildRecord.
      */
@@ -235,6 +241,7 @@ public final class GuildRecord {
         this.claimedStreakMilestones.addAll(other.claimedStreakMilestones());
         this.claimedSizeMilestones.clear();
         this.claimedSizeMilestones.addAll(other.claimedSizeMilestones());
+        this.adminOverwrite = false;
         this.savedVersion = this.changeVersion;
     }
 
@@ -304,6 +311,13 @@ public final class GuildRecord {
     }
 
     public synchronized void markSaved(long version) {
+        markSaved(version, adminOverwrite);
+    }
+
+    public synchronized void markSaved(long version, boolean wasAdminOverwrite) {
+        if (wasAdminOverwrite && version == changeVersion) {
+            adminOverwrite = false;
+        }
         savedVersion = version;
     }
 
@@ -321,6 +335,7 @@ public final class GuildRecord {
                 totalRewardsGranted,
                 Set.copyOf(claimedStreakMilestones),
                 Set.copyOf(claimedSizeMilestones),
+                adminOverwrite,
                 changeVersion
         );
     }
@@ -338,6 +353,7 @@ public final class GuildRecord {
             int totalRewardsGranted,
             Set<Integer> claimedStreakMilestones,
             Set<Integer> claimedSizeMilestones,
+            boolean adminOverwrite,
             long version
     ) {
     }
