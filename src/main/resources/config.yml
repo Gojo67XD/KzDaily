@@ -29,13 +29,30 @@ processing:
   rollover-delay-seconds: 75
   # Use a silent feedback sink when dispatching commands instead of Bukkit console feedback (enable if plugins spam console).
   silent-command-dispatch: false
+  # Persistent delivery state machine, lease, retry, and recovery settings.
+  delivery:
+    lease-seconds: 60
+    max-retry-attempts: 5
+    initial-retry-delay-seconds: 15
+    max-retry-delay-seconds: 300
+    recovery-interval-seconds: 30
+    recovery-batch-size: 25
 
 # Multi-server proxy sync & distributed locking settings (when multiple servers share 1 DB)
 network:
+  # Set true when 2+ servers share one central DB. Unsupported backends (YAML, ClickHouse) will fail startup cleanly.
+  multi-server: false
   # Unique server name (leave "default" to auto-append a per-JVM instance ID).
   server-id: "default"
   # Reload player state from database on join and flush immediately on quit/server-switch.
   sync-on-join-quit: true
+
+storage:
+  claim-locks:
+    cleanup-enabled: true
+    completed-retention-days: 7
+    expired-retention-days: 3
+    cleanup-interval-minutes: 60
 
 login-streak:
   # Legacy fallback if rewards.yml has no streak-rewards configured:
@@ -107,12 +124,18 @@ database:
     auth-source: "admin"
     collection-prefix: "kzdailyrewards_"
 
-# Optional Discord webhook notifications (if webhook-url is blank, falls back to env KZ_DISCORD_WEBHOOK)
+# Optional Discord webhook notifications (HTTPS only; if url is blank, falls back to env KZ_DISCORD_WEBHOOK)
 discord:
   enabled: false
   webhook-url: ""
   username: "KzDailyRewards"
   avatar-url: ""
+  webhook:
+    enabled: false
+    url: ""
+    timeout-seconds: 10
+    max-retries: 3
+    retry-delay-seconds: 5
   events:
     daily-streak:
       enabled: true

@@ -4,7 +4,6 @@ import com.kibbelsreferals.event.ReferralSuccessEvent;
 import com.kzdailyrewards.config.RewardConfig;
 import com.kzdailyrewards.integration.DiscordWebhookClient;
 import com.kzdailyrewards.model.PlayerRecord;
-import com.kzdailyrewards.model.QueuedReward;
 import com.kzdailyrewards.model.RewardDefinition;
 import com.kzdailyrewards.storage.DailyRewardsStore;
 import org.bukkit.entity.Player;
@@ -17,9 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
-import java.util.logging.Level;
 
 public final class ReferralMilestoneListener implements Listener {
 
@@ -154,7 +151,6 @@ public final class ReferralMilestoneListener implements Listener {
                     "&a&lReferral Reward! &7You've received a Seasonal Key!"
             );
 
-            boolean keyUpdated = false;
             for (RewardDefinition def : unlocked) {
                 List<String> commands = renderReferralTexts(
                         def.renderCommands(inviterUuid, playerName, cycleProgress, true),
@@ -176,64 +172,41 @@ public final class ReferralMilestoneListener implements Listener {
                         totalReferrals
                 );
 
-                Player currentOnline = plugin.getServer().getPlayer(inviterUuid);
                 boolean needsOnline = def.requireOnline() || RewardService.containsItemAction(commands);
-                if (needsOnline && (currentOnline == null || !currentOnline.isOnline())) {
-                    store.enqueueQueuedReward(inviterUuid, playerName, new QueuedReward(
-                            inviterUuid + ":ref:c" + cycleIndex + ":" + def.milestone(),
-                            "referral",
-                            def.milestone(),
-                            def.name(),
-                            commands,
-                            message,
-                            broadcast,
-                            def.countAsSeasonalKey(),
-                            System.currentTimeMillis()
-                    ));
-                    sendReferralWebhook(playerName, def, cycleProgress, totalReferrals);
+                String deliveryId = inviterUuid + ":ref:c" + cycleIndex + ":" + def.milestone();
+                RewardService.DeliveryOutcome outcome = rewardService.enqueueAndDeliverTracked(
+                        deliveryId,
+                        inviterUuid,
+                        playerName,
+                        "referral",
+                        def.milestone(),
+                        "referral:m" + def.milestone(),
+                        def.name(),
+                        commands,
+                        message,
+                        broadcast,
+                        needsOnline,
+                        def.countAsSeasonalKey()
+                );
+
+                if (outcome == RewardService.DeliveryOutcome.STORAGE_ERROR) {
+                    plugin.getLogger().severe(
+                            "Could not persist referral delivery delivery_id=" + deliveryId
+                                    + " player_uuid=" + inviterUuid
+                    );
                     continue;
                 }
-
-                boolean allOk = true;
-                for (String cmd : commands) {
-                    AtomicBoolean started = new AtomicBoolean(false);
-                    try {
-                        if (!rewardService.dispatchAction(inviterUuid, cmd, started)) {
-                            allOk = false;
-                            break;
-                        }
-                    } catch (RuntimeException exception) {
-                        allOk = false;
-                        plugin.getLogger().log(
-                                Level.SEVERE,
-                                "Referral reward dispatch failed for " + playerName,
-                                exception
-                        );
-                        break;
-                    }
+                if (outcome == RewardService.DeliveryOutcome.COMPLETED
+                        || outcome == RewardService.DeliveryOutcome.PAUSED_OFFLINE
+                        || outcome == RewardService.DeliveryOutcome.RETRY_SCHEDULED) {
+                    sendReferralWebhook(deliveryId, playerName, def, cycleProgress, totalReferrals);
                 }
-
-                if (allOk) {
-                    rewardService.notifyPlayer(inviterUuid, "notifications.referral-reward.enabled", message);
-                    rewardService.broadcastMessage(broadcast);
-                    if (def.countAsSeasonalKey()) {
-                        synchronized (record) {
-                            record.setReferralSeasonalKeys(record.getReferralSeasonalKeys() + 1);
-                        }
-                        keyUpdated = true;
-                    }
-                    sendReferralWebhook(playerName, def, cycleProgress, totalReferrals);
-                }
-            }
-
-            if (keyUpdated) {
-                store.savePlayerNow(inviterUuid);
             }
         });
     }
 
-    private void sendReferralWebhook(String playerName, RewardDefinition def, int cycleProgress, int totalReferrals) {
-        if (discordWebhook != null) {
+    private void sendReferralWebhook(String deliveryId, String playerName, RewardDefinition def, int cycleProgress, int totalReferrals) {
+        if (discordWebhook != null && store.tryClaimLock("webhook:" + deliveryId)) {
             discordWebhook.sendEvent("referral-milestone", Map.of(
                     "player", playerName,
                     "milestone", Integer.toString(def.milestone()),

@@ -2,9 +2,14 @@ package com.kzdailyrewards.commands;
 
 import com.kzdailyrewards.KzDailyRewardsPlugin;
 import com.kzdailyrewards.integration.BMCGuildsHook;
+import com.kzdailyrewards.model.DeliveryAction;
+import com.kzdailyrewards.model.DeliveryStatus;
+import com.kzdailyrewards.model.GuildDistribution;
 import com.kzdailyrewards.model.GuildRecord;
 import com.kzdailyrewards.model.PlayerRecord;
 import com.kzdailyrewards.model.RewardDefinition;
+import com.kzdailyrewards.model.RewardDelivery;
+import com.kzdailyrewards.rewards.DeliveryMetrics;
 import com.kzdailyrewards.rewards.RewardsManager;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
@@ -15,8 +20,11 @@ import org.jetbrains.annotations.NotNull;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Consumer;
 
@@ -84,6 +92,14 @@ public final class DailyAdminCommand implements TabExecutor {
             case "guild" -> {
                 if (!checkPerm(sender, "kzdailyrewards.command.admin.guild")) return true;
                 return handleGuildAdmin(sender, args);
+            }
+            case "delivery" -> {
+                if (!checkPerm(sender, "kzdailyrewards.command.admin.delivery")) return true;
+                return handleDeliveryAdmin(sender, args);
+            }
+            case "queue" -> {
+                if (!checkPerm(sender, "kzdailyrewards.command.admin.queue")) return true;
+                return handleQueueStatus(sender, args);
             }
             case "process" -> {
                 if (!checkPerm(sender, "kzdailyrewards.command.admin.process")) return true;
@@ -377,7 +393,7 @@ public final class DailyAdminCommand implements TabExecutor {
 
     private boolean handleGuildAdmin(CommandSender sender, String[] args) {
         if (args.length < 2) {
-            sender.sendMessage("§cUsage: /dailyadmin guild <info <guildId|name|player>|setstreak <guildId> <days>|resetstreak <guildId>|checksize>");
+            sender.sendMessage("§cUsage: /dailyadmin guild <info <guildId|name|player>|status <guildId>|rollover <guildId> [date]|setstreak <guildId> <days>|resetstreak <guildId>|checksize>");
             return true;
         }
 
@@ -388,6 +404,89 @@ public final class DailyAdminCommand implements TabExecutor {
         }
         String sub = args[1].toLowerCase(Locale.ROOT);
         switch (sub) {
+            case "status" -> {
+                if (args.length < 3) {
+                    sender.sendMessage("§cUsage: /dailyadmin guild status <guildId>");
+                    return true;
+                }
+                long guildId;
+                try {
+                    guildId = Long.parseLong(args[2]);
+                } catch (NumberFormatException exception) {
+                    sender.sendMessage("§cInvalid guildId.");
+                    return true;
+                }
+                plugin.getServer().getAsyncScheduler().runNow(plugin, t -> {
+                    GuildRecord record = plugin.getStore().reloadGuild(guildId);
+                    List<GuildDistribution> dists = plugin.getStore().findGuildDistributions(guildId, null);
+                    sendOnSenderThread(sender, () -> {
+                        sender.sendMessage("§8§m--------------------------------");
+                        sender.sendMessage("§d§lGuild Status §8» §f#" + guildId);
+                        if (record != null) {
+                            sender.sendMessage("§7Streak: §6" + record.getCurrentStreak()
+                                    + " §7(longest: §f" + record.getLongestStreak()
+                                    + "§7, lastProcessed: §f" + record.getLastProcessedDate()
+                                    + "§7, distributions accounted: §a" + record.getTotalRewardsGranted() + "§7)");
+                        }
+                        if (dists.isEmpty()) {
+                            sender.sendMessage("§7No distribution history found for guild #" + guildId + ".");
+                        } else {
+                            int shown = 0;
+                            for (GuildDistribution gd : dists) {
+                                if (shown++ >= 5) break;
+                                sender.sendMessage("§7• §f" + gd.distributionId()
+                                        + " §7[" + gd.status() + "] ok=§a" + gd.successfulRecipients()
+                                        + "§7/§f" + gd.totalRecipients()
+                                        + " fail=§c" + gd.failedRecipients()
+                                        + " §7pend=§e" + gd.pendingRecipients()
+                                        + " §7global=§f" + gd.globalCommandStatus());
+                            }
+                        }
+                        sender.sendMessage("§8§m--------------------------------");
+                    });
+                });
+                return true;
+            }
+            case "rollover" -> {
+                if (args.length < 3) {
+                    sender.sendMessage("§cUsage: /dailyadmin guild rollover <guildId> [yyyy-mm-dd]");
+                    return true;
+                }
+                long guildId;
+                try {
+                    guildId = Long.parseLong(args[2]);
+                } catch (NumberFormatException exception) {
+                    sender.sendMessage("§cInvalid guildId.");
+                    return true;
+                }
+                LocalDate targetDate = LocalDate.now(plugin.getTracker().getZoneId()).minusDays(1);
+                if (args.length >= 4) {
+                    try {
+                        targetDate = LocalDate.parse(args[3]);
+                    } catch (DateTimeParseException exception) {
+                        sender.sendMessage("§cInvalid date. Use yyyy-mm-dd.");
+                        return true;
+                    }
+                }
+                if (!hook.isAvailable()) {
+                    sender.sendMessage("§cBMCGuilds is not enabled.");
+                    return true;
+                }
+                LocalDate finalDate = targetDate;
+                hook.fetchGuildSnapshot(guildId).thenAccept(opt -> {
+                    if (opt.isEmpty()) {
+                        sendOnSenderThread(sender, "§cGuild #" + guildId + " not found in BMCGuilds MySQL.");
+                        return;
+                    }
+                    var snap = opt.get();
+                    var guildCfg = plugin.getRewardsManager().getGuildRewardConfig();
+                    boolean ran = plugin.getRewardsManager().getGuildProcessor().processGuildRollover(snap, finalDate, guildCfg);
+                    sendOnSenderThread(sender, ran
+                            ? "§aCompleted/resumed guild rollover for #" + guildId + " (" + snap.name() + ") on " + finalDate + "."
+                            : "§eGuild rollover could not acquire lease or was skipped for #" + guildId + " on " + finalDate + ".");
+                });
+                return true;
+            }
             case "checksize" -> {
                 if (!hook.isAvailable()) {
                     sender.sendMessage("§cBMCGuilds is not enabled.");
@@ -520,10 +619,125 @@ public final class DailyAdminCommand implements TabExecutor {
                 return true;
             }
             default -> {
-                sender.sendMessage("§cUsage: /dailyadmin guild <info <guildId|name|player>|setstreak <guildId> <days>|resetstreak <guildId>|checksize>");
+                sender.sendMessage("§cUsage: /dailyadmin guild <info <guildId|name|player>|status <guildId>|rollover <guildId> [date]|setstreak <guildId> <days>|resetstreak <guildId>|checksize>");
                 return true;
             }
         }
+    }
+
+    private boolean handleDeliveryAdmin(CommandSender sender, String[] args) {
+        if (args.length < 2) {
+            sender.sendMessage("§cUsage: /dailyadmin delivery <<delivery_id>|retry <delivery_id>|cancel <delivery_id> [reason]>");
+            return true;
+        }
+        String sub = args[1].toLowerCase(Locale.ROOT);
+        if ("retry".equals(sub)) {
+            if (args.length < 3) {
+                sender.sendMessage("§cUsage: /dailyadmin delivery retry <delivery_id>");
+                return true;
+            }
+            String deliveryId = args[2];
+            String operator = sender.getName();
+            plugin.getServer().getAsyncScheduler().runNow(plugin, task -> {
+                Optional<RewardDelivery> before = plugin.getStore().loadDelivery(deliveryId);
+                if (before.isEmpty()) {
+                    sendOnSenderThread(sender, "§cDelivery not found: " + deliveryId);
+                    return;
+                }
+                if (before.get().status() == DeliveryStatus.COMPLETED) {
+                    sendOnSenderThread(sender, "§eDelivery " + deliveryId + " is already COMPLETED and cannot be re-executed.");
+                    return;
+                }
+                if (!plugin.getStore().adminRecoverDelivery(deliveryId, operator)) {
+                    sendOnSenderThread(sender, "§cCould not mark delivery " + deliveryId + " for retry (status=" + before.get().status() + ").");
+                    return;
+                }
+                plugin.getLogger().info("Admin retry initiated delivery_id=" + deliveryId + " operator=" + operator);
+                var outcome = plugin.getRewardsManager().getRewardService().deliverDeliveryById(deliveryId);
+                sendOnSenderThread(sender, "§aTriggered manual recovery for §f" + deliveryId + "§a (completed actions preserved). Outcome: §e" + outcome);
+            });
+            return true;
+        }
+        if ("cancel".equals(sub)) {
+            if (args.length < 3) {
+                sender.sendMessage("§cUsage: /dailyadmin delivery cancel <delivery_id> [reason]");
+                return true;
+            }
+            String deliveryId = args[2];
+            String reason = args.length > 3
+                    ? String.join(" ", Arrays.copyOfRange(args, 3, args.length))
+                    : "Cancelled by administrator";
+            String operator = sender.getName();
+            plugin.getServer().getAsyncScheduler().runNow(plugin, task -> {
+                boolean cancelled = plugin.getStore().adminCancelDelivery(deliveryId, operator, reason);
+                if (cancelled) {
+                    plugin.getLogger().warning("Admin cancelled delivery_id=" + deliveryId + " operator=" + operator + " reason=" + reason);
+                    sendOnSenderThread(sender, "§eCancelled delivery §f" + deliveryId + " §e(audit trail saved).");
+                } else {
+                    sendOnSenderThread(sender, "§cDelivery not found or already terminal: " + deliveryId);
+                }
+            });
+            return true;
+        }
+
+        String deliveryId = args[1];
+        plugin.getServer().getAsyncScheduler().runNow(plugin, task -> {
+            Optional<RewardDelivery> opt = plugin.getStore().loadDelivery(deliveryId);
+            if (opt.isEmpty()) {
+                sendOnSenderThread(sender, "§cNo delivery found with ID '" + deliveryId + "'.");
+                return;
+            }
+            RewardDelivery d = opt.get();
+            sendOnSenderThread(sender, () -> {
+                sender.sendMessage("§8§m--------------------------------");
+                sender.sendMessage("§b§lDelivery §8» §f" + d.deliveryId());
+                sender.sendMessage("§7Player: §f" + d.playerName() + " §8(" + d.playerUuid() + ")");
+                sender.sendMessage("§7Reward: §f" + d.rewardId() + " §7(" + d.rewardName() + ")");
+                sender.sendMessage("§7Status: §e" + d.status() + " §7| Attempts: §f" + d.attemptCount()
+                        + " §7| Server: §f" + (d.processingServer().isBlank() ? "-" : d.processingServer()));
+                if (!d.lastError().isBlank()) {
+                    sender.sendMessage("§7Last error: §c" + d.lastError());
+                }
+                for (DeliveryAction a : d.actions()) {
+                    sender.sendMessage("  §7#" + a.actionIndex() + " [" + a.status() + "] §f"
+                            + a.actionType() + " §7(" + a.actionId() + ")");
+                }
+                sender.sendMessage("§8§m--------------------------------");
+            });
+        });
+        return true;
+    }
+
+    private boolean handleQueueStatus(CommandSender sender, String[] args) {
+        if (args.length >= 2 && !args[1].equalsIgnoreCase("status")) {
+            sender.sendMessage("§cUsage: /dailyadmin queue status");
+            return true;
+        }
+        plugin.getServer().getAsyncScheduler().runNow(plugin, task -> {
+            Map<DeliveryStatus, Long> counts = plugin.getStore().countDeliveriesByStatus();
+            DeliveryMetrics m = plugin.getStore().getMetrics();
+            var incompleteGuildDists = plugin.getStore().findIncompleteGuildDistributions(50);
+            sendOnSenderThread(sender, () -> {
+                sender.sendMessage("§8§m--------------------------------");
+                sender.sendMessage("§b§lKzDailyRewards Queue & Metrics");
+                sender.sendMessage("§7Storage: §f" + plugin.getStore().getStorageType()
+                        + " §7(" + plugin.getStore().getLockingCapability().name() + ")");
+                sender.sendMessage("§7Deliveries: §ePENDING=" + counts.getOrDefault(DeliveryStatus.PENDING, 0L)
+                        + " §bPROCESSING=" + counts.getOrDefault(DeliveryStatus.PROCESSING, 0L)
+                        + " §6PARTIAL=" + counts.getOrDefault(DeliveryStatus.PARTIALLY_DELIVERED, 0L)
+                        + " §eRETRY=" + counts.getOrDefault(DeliveryStatus.RETRY_PENDING, 0L));
+                sender.sendMessage("§7Terminal: §aCOMPLETED=" + counts.getOrDefault(DeliveryStatus.COMPLETED, 0L)
+                        + " §cFAILED=" + counts.getOrDefault(DeliveryStatus.FAILED, 0L));
+                sender.sendMessage("§7Metrics: §fretries=" + m.getDeliveryRetries()
+                        + " avgMs=" + String.format(Locale.ROOT, "%.1f", m.getAverageDeliveryLatencyMillis())
+                        + " expiredLeases=" + m.getExpiredLeasesRecovered()
+                        + " queueErrors=" + m.getQueuePersistenceErrors());
+                sender.sendMessage("§7Guild dists: §acompleted=" + m.getCompletedGuildDistributions()
+                        + " §epartial/incomplete=" + incompleteGuildDists.size());
+                sender.sendMessage("§8§m--------------------------------");
+            });
+        });
+        return true;
     }
 
     private void sendGuildAdminDetails(
@@ -591,9 +805,11 @@ public final class DailyAdminCommand implements TabExecutor {
         sender.sendMessage("§e/dailyadmin stats <player> §7- Full player diagnostics");
         sender.sendMessage("§e/dailyadmin debugtime <player> <yyyy-mm-dd> §7- Check date playtime");
         sender.sendMessage("§e/dailyadmin pending §7| §eresolve <player> §7- Pending claims");
+        sender.sendMessage("§e/dailyadmin delivery <id|retry <id>|cancel <id> [reason]>");
+        sender.sendMessage("§e/dailyadmin queue status §7- Delivery queue counts & metrics");
         sender.sendMessage("§e/dailyadmin setstreak|addstreak <player> <days>");
         sender.sendMessage("§e/dailyadmin resetstreak <player> §7| §eaddtime <player> <min>");
-        sender.sendMessage("§e/dailyadmin givereward <player> <day> §7| §eguild <...> §7| §eprocess §7| §ereload");
+        sender.sendMessage("§e/dailyadmin givereward <player> <day> §7| §eguild <info|status|rollover|...> §7| §eprocess §7| §ereload");
         sender.sendMessage("§8§m--------------------------------");
         return true;
     }
@@ -636,6 +852,8 @@ public final class DailyAdminCommand implements TabExecutor {
             if (sender.hasPermission("kzdailyrewards.command.admin.addtime")) subs.add("addtime");
             if (sender.hasPermission("kzdailyrewards.command.admin.givereward")) subs.add("givereward");
             if (sender.hasPermission("kzdailyrewards.command.admin.guild")) subs.add("guild");
+            if (sender.hasPermission("kzdailyrewards.command.admin.delivery")) subs.add("delivery");
+            if (sender.hasPermission("kzdailyrewards.command.admin.queue")) subs.add("queue");
             if (sender.hasPermission("kzdailyrewards.command.admin.process")) subs.add("process");
             if (sender.hasPermission("kzdailyrewards.command.admin.reload")) subs.add("reload");
             String prefix = args[0].toLowerCase(Locale.ROOT);
@@ -646,11 +864,19 @@ public final class DailyAdminCommand implements TabExecutor {
             String sub = args[0].toLowerCase(Locale.ROOT);
             if (sub.equals("guild") && sender.hasPermission("kzdailyrewards.command.admin.guild")) {
                 String prefix = args[1].toLowerCase(Locale.ROOT);
-                return List.of("info", "setstreak", "resetstreak", "checksize").stream()
+                return List.of("info", "status", "rollover", "setstreak", "resetstreak", "checksize").stream()
                         .filter(s -> s.startsWith(prefix))
                         .toList();
             }
-            if (!sub.equals("pending") && !sub.equals("process") && !sub.equals("reload") && !sub.equals("guild")) {
+            if (sub.equals("delivery") && sender.hasPermission("kzdailyrewards.command.admin.delivery")) {
+                String prefix = args[1].toLowerCase(Locale.ROOT);
+                return List.of("retry", "cancel").stream().filter(s -> s.startsWith(prefix)).toList();
+            }
+            if (sub.equals("queue") && sender.hasPermission("kzdailyrewards.command.admin.queue")) {
+                return List.of("status");
+            }
+            if (!sub.equals("pending") && !sub.equals("process") && !sub.equals("reload")
+                    && !sub.equals("guild") && !sub.equals("delivery") && !sub.equals("queue")) {
                 String prefix = args[1].toLowerCase(Locale.ROOT);
                 return plugin.getServer().getOnlinePlayers().stream()
                         .map(Player::getName)

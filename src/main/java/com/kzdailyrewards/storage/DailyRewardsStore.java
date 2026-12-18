@@ -1,16 +1,28 @@
 package com.kzdailyrewards.storage;
 
+import com.kzdailyrewards.model.DeliveryAction;
+import com.kzdailyrewards.model.DeliveryStatus;
+import com.kzdailyrewards.model.DistributionStatus;
+import com.kzdailyrewards.model.GuildDistribution;
+import com.kzdailyrewards.model.GuildGlobalAction;
+import com.kzdailyrewards.model.GuildRecipientDelivery;
 import com.kzdailyrewards.model.GuildRecord;
 import com.kzdailyrewards.model.PlayerRecord;
 import com.kzdailyrewards.model.PluginState;
 import com.kzdailyrewards.model.QueuedReward;
+import com.kzdailyrewards.model.RewardDelivery;
+import com.kzdailyrewards.rewards.DeliveryMetrics;
 import org.bukkit.plugin.Plugin;
 
 import java.io.File;
 import java.time.LocalDate;
 import java.util.Collection;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.logging.Level;
@@ -24,13 +36,16 @@ public final class DailyRewardsStore {
     private final ReentrantLock ioLock = new ReentrantLock();
     private final AtomicBoolean saveDirty = new AtomicBoolean(false);
     private final AtomicBoolean saveRunning = new AtomicBoolean(false);
+    private final DeliveryMetrics metrics = new DeliveryMetrics();
 
     private final PluginState state = new PluginState();
     private DailyRewardsBackend backend;
+    private volatile LockingCapability lastLockingCapability = LockingCapability.SINGLE_PROCESS_ONLY;
     private StorageType storageType;
     private volatile boolean loaded;
     private volatile String serverId = "node-" + JVM_NODE_SUFFIX;
     private volatile boolean syncOnJoinQuit = true;
+    private volatile boolean multiServerEnabled = false;
 
     public DailyRewardsStore(Plugin plugin) {
         this.plugin = plugin;
@@ -44,6 +59,7 @@ public final class DailyRewardsStore {
                 ? "node-" + JVM_NODE_SUFFIX
                 : raw.trim();
         this.syncOnJoinQuit = plugin.getConfig().getBoolean("network.sync-on-join-quit", true);
+        this.multiServerEnabled = plugin.getConfig().getBoolean("network.multi-server", false);
     }
 
     public String getServerId() {
@@ -52,6 +68,18 @@ public final class DailyRewardsStore {
 
     public boolean isSyncOnJoinQuit() {
         return syncOnJoinQuit;
+    }
+
+    public boolean isMultiServerEnabled() {
+        return multiServerEnabled;
+    }
+
+    public DeliveryMetrics getMetrics() {
+        return metrics;
+    }
+
+    public LockingCapability getLockingCapability() {
+        return backend == null ? lastLockingCapability : backend.getLockingCapability();
     }
 
     public boolean load() {
@@ -73,10 +101,23 @@ public final class DailyRewardsStore {
             }
 
             backend = createBackend(storageType);
+            lastLockingCapability = backend.getLockingCapability();
 
             PluginState loadedState;
             try {
                 backend.init();
+                LockingCapability capability = backend.getLockingCapability();
+                if (multiServerEnabled && !capability.supportsAtomicLeases()) {
+                    throw new IllegalStateException(
+                            "Storage backend " + storageType + " (" + capability + ") cannot safely run with network.multi-server=true: "
+                                    + capability.getDescription()
+                    );
+                }
+                if (multiServerEnabled && capability == LockingCapability.LOCAL_HOST_SQLITE) {
+                    plugin.getLogger().warning(
+                            "[Storage] SQLite WAL is active with network.multi-server=true. Ensure all JVMs run on the same host local filesystem (never over NFS/SMB)."
+                    );
+                }
                 loadedState = backend.load();
             } catch (Exception exception) {
                 plugin.getLogger().log(
@@ -128,7 +169,8 @@ public final class DailyRewardsStore {
 
             plugin.getLogger().info(
                     "Loaded " + state.getPlayers().size() + " player(s) and "
-                            + state.getGuilds().size() + " guild(s) from " + storageType + "."
+                            + state.getGuilds().size() + " guild(s) from " + storageType
+                            + " [locking=" + backend.getLockingCapability() + "]."
             );
             return true;
         } finally {
@@ -171,11 +213,11 @@ public final class DailyRewardsStore {
         return state.getPlayers().get(uuid);
     }
 
-    public com.kzdailyrewards.model.GuildRecord getOrCreateGuild(long guildId, String guildName) {
-        com.kzdailyrewards.model.GuildRecord record = state.getGuilds().computeIfAbsent(
+    public GuildRecord getOrCreateGuild(long guildId, String guildName) {
+        GuildRecord record = state.getGuilds().computeIfAbsent(
                 guildId,
                 id -> {
-                    com.kzdailyrewards.model.GuildRecord created = new com.kzdailyrewards.model.GuildRecord(id, guildName);
+                    GuildRecord created = new GuildRecord(id, guildName);
                     created.markDirty();
                     return created;
                 }
@@ -184,7 +226,7 @@ public final class DailyRewardsStore {
         return record;
     }
 
-    public com.kzdailyrewards.model.GuildRecord getGuild(long guildId) {
+    public GuildRecord getGuild(long guildId) {
         return state.getGuilds().get(guildId);
     }
 
@@ -416,6 +458,25 @@ public final class DailyRewardsStore {
         }
     }
 
+    public boolean saveGuildWithFencing(long guildId, LeaseResult lease) {
+        ioLock.lock();
+        try {
+            if (backend == null) {
+                return false;
+            }
+            GuildRecord record = state.getGuilds().get(guildId);
+            if (record == null) {
+                return true;
+            }
+            return backend.saveGuildWithFencing(record, lease);
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.SEVERE, "Could not save fenced guild #" + guildId + " to " + storageType + ".", exception);
+            return false;
+        } finally {
+            ioLock.unlock();
+        }
+    }
+
     public boolean tryClaimLock(String lockKey) {
         if (backend == null) {
             return false;
@@ -429,14 +490,64 @@ public final class DailyRewardsStore {
     }
 
     public boolean tryAcquireLease(String leaseKey, long ttlMillis) {
+        return tryAcquireLeaseResult(leaseKey, ttlMillis).acquired();
+    }
+
+    public LeaseResult tryAcquireLeaseResult(String leaseKey, long ttlMillis) {
         if (backend == null) {
+            return LeaseResult.failed(leaseKey);
+        }
+        try {
+            return backend.tryAcquireLeaseResult(leaseKey, serverId, ttlMillis);
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.WARNING, "Failed acquiring distributed lease " + leaseKey + ".", exception);
+            return LeaseResult.failed(leaseKey);
+        }
+    }
+
+    public boolean renewLease(LeaseResult lease, long ttlMillis) {
+        if (backend == null || lease == null || !lease.acquired()) {
             return false;
         }
         try {
-            return backend.tryAcquireLease(leaseKey, serverId, ttlMillis);
+            return backend.renewLease(lease, ttlMillis);
         } catch (Exception exception) {
-            plugin.getLogger().log(Level.WARNING, "Failed acquiring distributed lease " + leaseKey + ".", exception);
+            plugin.getLogger().log(Level.WARNING, "Failed renewing lease " + lease.lockKey() + ".", exception);
             return false;
+        }
+    }
+
+    public boolean validateLease(LeaseResult lease) {
+        if (backend == null || lease == null || !lease.acquired()) {
+            return false;
+        }
+        try {
+            return backend.validateLease(lease);
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.WARNING, "Failed validating lease " + lease.lockKey() + ".", exception);
+            return false;
+        }
+    }
+
+    public void releaseLease(LeaseResult lease) {
+        if (backend == null || lease == null || !lease.acquired()) {
+            return;
+        }
+        try {
+            backend.releaseLease(lease);
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.WARNING, "Failed releasing lease " + lease.lockKey() + ".", exception);
+        }
+    }
+
+    public void completeLease(LeaseResult lease) {
+        if (backend == null || lease == null || !lease.acquired()) {
+            return;
+        }
+        try {
+            backend.completeLease(lease);
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.WARNING, "Failed completing lease " + lease.lockKey() + ".", exception);
         }
     }
 
@@ -462,6 +573,23 @@ public final class DailyRewardsStore {
         }
     }
 
+    public long cleanupClaimLocks(int completedRetentionDays, int expiredRetentionDays) {
+        if (backend == null) {
+            return 0L;
+        }
+        long now = System.currentTimeMillis();
+        long completedCutoff = now - TimeUnit.DAYS.toMillis(Math.max(1, completedRetentionDays));
+        long expiredCutoff = now - TimeUnit.DAYS.toMillis(Math.max(1, expiredRetentionDays));
+        try {
+            long removed = backend.cleanupClaimLocks(completedCutoff, expiredCutoff);
+            metrics.recordClaimLocksCleaned(removed);
+            return removed;
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.WARNING, "Failed cleaning up expired/completed claim locks.", exception);
+            return 0L;
+        }
+    }
+
     public boolean tryConsumeQueuedReward(UUID uuid, String claimId) {
         ioLock.lock();
         try {
@@ -482,15 +610,308 @@ public final class DailyRewardsStore {
         }
     }
 
-    public void enqueueQueuedReward(UUID uuid, String playerName, QueuedReward reward) {
+    public QueueResult enqueueQueuedReward(UUID uuid, String playerName, QueuedReward reward) {
+        if (uuid == null || reward == null) {
+            metrics.recordQueuePersistenceError();
+            return QueueResult.storageError("", "Missing player UUID or queued reward payload.");
+        }
+        return enqueueDelivery(RewardDelivery.fromQueuedReward(uuid, playerName, reward));
+    }
+
+    public QueueResult enqueueDelivery(RewardDelivery delivery) {
+        if (delivery == null) {
+            metrics.recordQueuePersistenceError();
+            return QueueResult.storageError("", "Null delivery payload.");
+        }
         ioLock.lock();
         try {
             if (backend == null) {
-                return;
+                metrics.recordQueuePersistenceError();
+                return QueueResult.storageError(delivery.deliveryId(), "Storage backend is not initialized.");
             }
-            backend.enqueueQueuedReward(uuid, playerName, reward);
+            QueueResult result = backend.enqueueDelivery(delivery);
+            if (result.isSuccess()) {
+                metrics.recordDeliveryCreated();
+                PlayerRecord local = state.getPlayers().get(delivery.playerUuid());
+                if (local != null && delivery.status().isPendingForPlayer()) {
+                    local.addQueuedReward(delivery.toQueuedReward());
+                    // Sync pendingEnqueueIds off since enqueueDelivery already persisted it atomically.
+                    local.markSaved(local.snapshot().version(), Map.of(), Set.of(delivery.deliveryId()), false);
+                }
+            } else if (result.isAlreadyExists()) {
+                metrics.recordDuplicateEnqueueHit();
+            } else {
+                metrics.recordQueuePersistenceError();
+            }
+            return result;
         } catch (Exception exception) {
-            plugin.getLogger().log(Level.SEVERE, "Failed queuing reward " + reward.claimId() + " for " + uuid + ".", exception);
+            metrics.recordQueuePersistenceError();
+            plugin.getLogger().log(Level.SEVERE,
+                    "Failed persisting delivery delivery_id=" + delivery.deliveryId() + " player_uuid=" + delivery.playerUuid(),
+                    exception);
+            return QueueResult.storageError(delivery.deliveryId(), exception.getClass().getSimpleName());
+        } finally {
+            ioLock.unlock();
+        }
+    }
+
+    public Optional<RewardDelivery> loadDelivery(String deliveryId) {
+        if (backend == null || deliveryId == null || deliveryId.isBlank()) {
+            return Optional.empty();
+        }
+        try {
+            return backend.loadDelivery(deliveryId);
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.WARNING, "Failed loading delivery_id=" + deliveryId, exception);
+            return Optional.empty();
+        }
+    }
+
+    public List<RewardDelivery> findDeliveriesForPlayer(UUID uuid, Set<DeliveryStatus> statuses) {
+        if (backend == null || uuid == null) {
+            return List.of();
+        }
+        try {
+            return backend.findDeliveriesForPlayer(uuid, statuses);
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.WARNING, "Failed querying deliveries for player_uuid=" + uuid, exception);
+            return List.of();
+        }
+    }
+
+    public List<RewardDelivery> findRecoverableDeliveries(long nowMillis, int limit) {
+        if (backend == null) {
+            return List.of();
+        }
+        try {
+            return backend.findRecoverableDeliveries(nowMillis, limit);
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.WARNING, "Failed querying recoverable deliveries.", exception);
+            return List.of();
+        }
+    }
+
+    public Optional<RewardDelivery> tryClaimDelivery(String deliveryId, long leaseDurationMillis) {
+        if (backend == null || deliveryId == null || deliveryId.isBlank()) {
+            return Optional.empty();
+        }
+        try {
+            return backend.tryClaimDelivery(deliveryId, serverId, leaseDurationMillis);
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.WARNING, "Failed claiming delivery_id=" + deliveryId, exception);
+            return Optional.empty();
+        }
+    }
+
+    public boolean updateDeliveryAction(String deliveryId, long expectedFencingToken, DeliveryAction action) {
+        if (backend == null) {
+            return false;
+        }
+        try {
+            return backend.updateDeliveryAction(deliveryId, expectedFencingToken, action);
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.SEVERE,
+                    "Failed updating delivery action action_id=" + (action == null ? "" : action.actionId())
+                            + " delivery_id=" + deliveryId,
+                    exception);
+            return false;
+        }
+    }
+
+    public boolean updateDeliveryState(
+            String deliveryId,
+            long expectedFencingToken,
+            DeliveryStatus expectedCurrent,
+            DeliveryStatus nextStatus,
+            int attemptCount,
+            long nextRetryAt,
+            String processingServer,
+            long leaseExpiresAt,
+            String lastError,
+            long completedAt
+    ) {
+        if (backend == null) {
+            return false;
+        }
+        try {
+            boolean ok = backend.updateDeliveryState(
+                    deliveryId, expectedFencingToken, expectedCurrent, nextStatus, attemptCount,
+                    nextRetryAt, processingServer, leaseExpiresAt, lastError, completedAt
+            );
+            if (ok && nextStatus == DeliveryStatus.COMPLETED) {
+                backend.loadDelivery(deliveryId).ifPresent(d -> {
+                    PlayerRecord local = state.getPlayers().get(d.playerUuid());
+                    if (local != null) {
+                        local.removeQueuedReward(deliveryId);
+                    }
+                });
+            }
+            return ok;
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.SEVERE, "Failed transitioning delivery_id=" + deliveryId + " to " + nextStatus, exception);
+            return false;
+        }
+    }
+
+    public boolean releaseDeliveryLease(
+            String deliveryId,
+            long expectedFencingToken,
+            DeliveryStatus nextStatus,
+            int attemptCount,
+            long nextRetryAt,
+            String lastError
+    ) {
+        if (backend == null) {
+            return false;
+        }
+        try {
+            return backend.releaseDeliveryLease(deliveryId, serverId, expectedFencingToken, nextStatus, attemptCount, nextRetryAt, lastError);
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.SEVERE, "Failed releasing delivery lease delivery_id=" + deliveryId, exception);
+            return false;
+        }
+    }
+
+    public boolean adminRecoverDelivery(String deliveryId, String operator) {
+        if (backend == null) {
+            return false;
+        }
+        try {
+            return backend.adminRecoverDelivery(deliveryId, operator);
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.SEVERE, "Failed admin recovery for delivery_id=" + deliveryId, exception);
+            return false;
+        }
+    }
+
+    public boolean adminCancelDelivery(String deliveryId, String operator, String reason) {
+        if (backend == null) {
+            return false;
+        }
+        try {
+            return backend.adminCancelDelivery(deliveryId, operator, reason);
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.SEVERE, "Failed admin cancel for delivery_id=" + deliveryId, exception);
+            return false;
+        }
+    }
+
+    public Map<DeliveryStatus, Long> countDeliveriesByStatus() {
+        if (backend == null) {
+            return Map.of();
+        }
+        try {
+            return backend.countDeliveriesByStatus();
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.WARNING, "Failed counting deliveries by status.", exception);
+            return Map.of();
+        }
+    }
+
+    public boolean hasIdempotencyKey(String key) {
+        if (backend == null || key == null || key.isBlank()) {
+            return false;
+        }
+        try {
+            return backend.hasIdempotencyKey(key);
+        } catch (Exception exception) {
+            return false;
+        }
+    }
+
+    public boolean tryRecordIdempotencyKey(String key, String category) {
+        if (backend == null || key == null || key.isBlank()) {
+            return false;
+        }
+        try {
+            return backend.tryRecordIdempotencyKey(key, category);
+        } catch (Exception exception) {
+            return false;
+        }
+    }
+
+    public QueueResult createGuildDistribution(GuildDistribution distribution) {
+        if (backend == null || distribution == null) {
+            return QueueResult.storageError("", "Storage unavailable");
+        }
+        try {
+            return backend.createGuildDistribution(distribution);
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.SEVERE, "Failed creating guild distribution " + distribution.distributionId(), exception);
+            return QueueResult.storageError(distribution.distributionId(), exception.getClass().getSimpleName());
+        }
+    }
+
+    public Optional<GuildDistribution> loadGuildDistribution(String distributionId) {
+        if (backend == null || distributionId == null || distributionId.isBlank()) {
+            return Optional.empty();
+        }
+        try {
+            return backend.loadGuildDistribution(distributionId);
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.WARNING, "Failed loading guild distribution " + distributionId, exception);
+            return Optional.empty();
+        }
+    }
+
+    public List<GuildDistribution> findGuildDistributions(long guildId, Set<DistributionStatus> statuses) {
+        if (backend == null || guildId <= 0L) {
+            return List.of();
+        }
+        try {
+            return backend.findGuildDistributions(guildId, statuses);
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.WARNING, "Failed querying guild distributions for guild_id=" + guildId, exception);
+            return List.of();
+        }
+    }
+
+    public List<GuildDistribution> findIncompleteGuildDistributions(int limit) {
+        if (backend == null) {
+            return List.of();
+        }
+        try {
+            return backend.findIncompleteGuildDistributions(limit);
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.WARNING, "Failed querying incomplete guild distributions.", exception);
+            return List.of();
+        }
+    }
+
+    public boolean updateGuildRecipient(GuildRecipientDelivery recipient) {
+        if (backend == null || recipient == null) {
+            return false;
+        }
+        try {
+            return backend.updateGuildRecipient(recipient);
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.SEVERE, "Failed updating guild recipient " + recipient.recipientId(), exception);
+            return false;
+        }
+    }
+
+    public boolean updateGuildGlobalAction(GuildGlobalAction action) {
+        if (backend == null || action == null) {
+            return false;
+        }
+        try {
+            return backend.updateGuildGlobalAction(action);
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.SEVERE, "Failed updating guild global action " + action.actionId(), exception);
+            return false;
+        }
+    }
+
+    public boolean finalizeGuildDistribution(GuildDistribution distribution, GuildRecord guildRecord, boolean incrementRewardsGranted) {
+        if (backend == null || distribution == null) {
+            return false;
+        }
+        ioLock.lock();
+        try {
+            return backend.finalizeGuildDistribution(distribution, guildRecord, incrementRewardsGranted);
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.SEVERE, "Failed finalizing guild distribution " + distribution.distributionId(), exception);
+            return false;
         } finally {
             ioLock.unlock();
         }

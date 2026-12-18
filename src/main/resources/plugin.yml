@@ -30,7 +30,7 @@ commands:
     permission: kzdailyrewards.command.use
   dailyadmin:
     description: KzDailyRewards administration commands.
-    usage: /dailyadmin <stats|debugtime|pending|resolve|setstreak|addstreak|resetstreak|addtime|givereward|guild|process|reload>
+    usage: /dailyadmin <stats|debugtime|pending|resolve|delivery|queue|setstreak|addstreak|resetstreak|addtime|givereward|guild|process|reload>
     aliases: [kzdailyrewardsadmin, kzrewardsadmin, kzdailyadmin]
     permission: kzdailyrewards.admin
 
@@ -74,6 +74,8 @@ permissions:
       kzdailyrewards.command.admin.addtime: true
       kzdailyrewards.command.admin.givereward: true
       kzdailyrewards.command.admin.guild: true
+      kzdailyrewards.command.admin.delivery: true
+      kzdailyrewards.command.admin.queue: true
       kzdailyrewards.command.admin.process: true
       kzdailyrewards.command.admin.reload: true
 
@@ -144,7 +146,13 @@ permissions:
     description: Manually grant a configured streak day reward.
     default: op
   kzdailyrewards.command.admin.guild:
-    description: Inspect and manage guild streaks and size milestones.
+    description: Inspect and manage guild streaks, size milestones, distributions, and rollovers.
+    default: op
+  kzdailyrewards.command.admin.delivery:
+    description: Inspect, retry, or cancel tracked reward deliveries.
+    default: op
+  kzdailyrewards.command.admin.queue:
+    description: View delivery queue status and operational metrics.
     default: op
   kzdailyrewards.command.admin.process:
     description: Trigger completed-date streak processing immediately.

@@ -50,6 +50,52 @@ final class MultiServerSyncTest {
     }
 
     @Test
+    void localDirtyStreakAndRewardsSurviveRemoteSnapshotApplication() {
+        UUID uuid = UUID.randomUUID();
+        LocalDate yesterday = LocalDate.of(2026, 12, 15);
+        LocalDate today = LocalDate.of(2026, 12, 16);
+
+        PlayerRecord local = new PlayerRecord(uuid, "Alice");
+        local.loadRewardFields("Alice", 5, 5, yesterday, yesterday, null, false, false, 0, 0);
+        local.setRemoteVersion(10L);
+        // Unsaved local streak and milestone modifications on Server A
+        local.setCurrentStreak(6);
+        local.setLongestStreak(6);
+        local.markStreakMilestoneClaimed(3);
+        local.setLastProcessedDate(today);
+
+        // Remote snapshot loaded cleanly from DB with old streak=4 and old remoteVersion=9
+        PlayerRecord remote = new PlayerRecord(uuid, "Alice");
+        remote.loadRewardFields("Alice", 4, 5, yesterday, yesterday, "old_pending", true, false, 0, 0);
+        remote.loadClaimedStreakMilestones(Set.of(1));
+        remote.setRemoteVersion(9L);
+
+        local.applyRemoteSnapshot(remote);
+
+        // Local unsaved dirty streak & claimed milestone MUST survive, AND remain dirty for next save!
+        assertEquals(6, local.getCurrentStreak());
+        assertEquals(6, local.getLongestStreak());
+        assertEquals(today, local.getLastProcessedDate());
+        assertTrue(local.hasClaimedStreakMilestone(3));
+        assertTrue(local.isDirty());
+
+        // Newer remote snapshot with remoteVersion=12 updates CLEAN fields while preserving DIRTY streak!
+        PlayerRecord newerRemote = new PlayerRecord(uuid, "Alice");
+        newerRemote.loadRewardFields("Alice", 4, 8, today, today, null, false, true, 3, 2);
+        newerRemote.loadTotals(12, 1, 5, 2);
+        newerRemote.loadClaimedStreakMilestones(Set.of(1));
+        newerRemote.setRemoteVersion(12L);
+
+        local.applyRemoteSnapshot(newerRemote);
+        assertEquals(6, local.getCurrentStreak()); // local dirty streak preserved
+        assertEquals(8, local.getLongestStreak()); // clean field updated to remote 8
+        assertEquals(3, local.getStreakSeasonalKeys()); // clean field updated to remote 3
+        assertEquals(12, local.getTotalQualifiedDays()); // clean field updated
+        assertTrue(local.hasClaimedStreakMilestone(1)); // unioned clean + local dirty
+        assertTrue(local.hasClaimedStreakMilestone(3));
+    }
+
+    @Test
     void queuedRewardConsumeAndDailyDeltaAdditionsAreAtomicAcrossTwoConnections(@TempDir Path dir) throws Exception {
         Path dbFile = dir.resolve("daily_shared.db");
         String url = "jdbc:sqlite:" + dbFile.toAbsolutePath();

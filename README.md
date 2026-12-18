@@ -21,11 +21,15 @@ Daily active playtime tracker, multi-day streak cycle rewards, referral mileston
   - Queries `BMCGuilds` repositories asynchronously by unique `guild_id` (safe across duplicate guild names) with a 10s non-blocking cache for PAPI & LuckPerms.
   - Guild size tiers, role bonuses (`OWNER`, `OFFICER`, `MEMBER`), online-mate bonuses, `{scaled:N}` numeric scaling, and chance-based bonus rolls (`{bonus_rolls}`, `{total_rolls}`).
   - Dedicated `rewards_guilds.yml` for daily guild goals, guild streaks, and one-time size milestones.
-- **Console-Clean Reward Delivery:**
-  - Native `items:` (`"DIAMOND:{scaled:2}"`) and Vault `money:` avoid `/give` and `/eco` console spam while still allowing any custom command (`pcrates`, `nexo give`, LuckPerms, etc.) under `commands:`.
-  - `known-players-only: true` skips cross-server guild UUIDs who have never played on this server; `require-online: true` queues offline local players cleanly until join.
+- **Console-Clean, Persistent Delivery State Machine:**
+  - Native `items:` (`"DIAMOND:{scaled:2}"`), Vault `money:` (keyed with idempotency keys), and arbitrary custom commands (`pcrates`, `nexo give`, LuckPerms, etc.) are persisted in `<prefix>deliveries` + `<prefix>delivery_actions`.
+  - Per-action tracking ensures a partially failed reward retries **only unfinished actions** with bounded exponential backoff, permanent vs. temporary failure classification, and crash-safe lease recovery on startup and periodically. (Note: arbitrary third-party console commands have an unavoidable crash window between `dispatchCommand` returning and DB commit.)
+  - `known-players-only: true` skips cross-server guild UUIDs who have never played on this server; `require-online: true` pauses offline deliveries cleanly until login without losing progress.
   - `only-highest-tier-per-check: true` prevents bulk initial scans from firing every lower size tier at once.
-- **Seven Storage Backends & Multi-Server Proxy Sync (`database.active-db`, `network:`):** `sqlite` (default, WAL mode), `mysql`, `mariadb`, `postgresql`, `clickhouse`, `mongodb`, and `yaml`, with safe SQL schema upgrades, automatic first-start migration from legacy `KzDaily` / `KzRewards`, async reload on join / delta flush on quit, and `<prefix>claim_locks` + atomic `queued_rewards` consumption so multiple servers sharing one DB never double-reward.
+- **Per-Recipient & Global Action Guild Distribution Accounting:**
+  - Guild distributions snapshot eligible recipients into `<prefix>guild_distributions`, `<prefix>guild_distribution_recipients`, and `<prefix>guild_distribution_actions`, guaranteeing `totalRewardsGranted` only increments once full completion is reached.
+- **Seven Storage Backends, Fenced Leases & Multi-Server Proxy Sync (`database.active-db`, `network:`):** `sqlite` (WAL, single-host atomic), `mysql`, `mariadb`, `postgresql` (`DISTRIBUTED_ATOMIC`), `mongodb`, `clickhouse` (`UNSUPPORTED_MULTI_SERVER` — rejects `network.multi-server: true` without fake in-memory fallback), and `yaml` (`SINGLE_PROCESS_ONLY`). Includes versioned schema migrations (`schema_version = 2`), version-aware `PlayerRecord` / `GuildRecord` dirty-field merge protection, fenced recoverable rollover leases, and configurable claim-lock retention cleanup (`storage.claim-locks`).
+- **Hardened Discord Webhooks (`discord.webhook.*` / `discord.*`):** Strictly enforces `https://` URLs, redacts webhook tokens from logs/exceptions, sends asynchronously with configurable timeout, bounded exponential backoff retries (ignoring permanent 4xx errors), `@`-mention sanitization, and clean executor shutdown.
 
 ---
 
@@ -70,7 +74,9 @@ Player stats/lookup commands (`/daily streak [player]`, `/daily claim`, `/daily 
 | `/dailyadmin resetstreak <player>` | `kzdailyrewards.command.admin.resetstreak` | `op` |
 | `/dailyadmin addtime <player> <minutes>` | `kzdailyrewards.command.admin.addtime` | `op` |
 | `/dailyadmin givereward <player> <day>` | `kzdailyrewards.command.admin.givereward` | `op` |
-| `/dailyadmin guild <info\|setstreak\|resetstreak\|checksize>` | `kzdailyrewards.command.admin.guild` | `op` |
+| `/dailyadmin delivery <id\|retry <id>\|cancel <id> [reason]>` | `kzdailyrewards.command.admin.delivery` | `op` |
+| `/dailyadmin queue status` | `kzdailyrewards.command.admin.queue` | `op` |
+| `/dailyadmin guild <info\|status\|rollover\|setstreak\|resetstreak\|checksize>` | `kzdailyrewards.command.admin.guild` | `op` |
 | `/dailyadmin process` | `kzdailyrewards.command.admin.process` | `op` |
 | `/dailyadmin reload` | `kzdailyrewards.command.admin.reload` | `op` |
 

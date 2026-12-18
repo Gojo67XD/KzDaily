@@ -1,9 +1,16 @@
 package com.kzdailyrewards.storage;
 
+import com.kzdailyrewards.model.DeliveryAction;
+import com.kzdailyrewards.model.DeliveryStatus;
+import com.kzdailyrewards.model.DistributionStatus;
+import com.kzdailyrewards.model.GuildDistribution;
+import com.kzdailyrewards.model.GuildGlobalAction;
+import com.kzdailyrewards.model.GuildRecipientDelivery;
 import com.kzdailyrewards.model.GuildRecord;
 import com.kzdailyrewards.model.PlayerRecord;
 import com.kzdailyrewards.model.PluginState;
 import com.kzdailyrewards.model.QueuedReward;
+import com.kzdailyrewards.model.RewardDelivery;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import org.bukkit.configuration.ConfigurationSection;
@@ -13,14 +20,12 @@ import java.io.File;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
-import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -28,12 +33,14 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 
 public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
 
+    private static final int TARGET_SCHEMA_VERSION = 2;
+
     private final Plugin plugin;
     private final StorageType type;
+    private final String prefix;
     private final String metaTable;
     private final String onlineDatesTable;
     private final String playersTable;
@@ -42,14 +49,14 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
     private final String queuedTable;
     private final String guildsTable;
     private final String locksTable;
-    private final Set<String> clickHouseLocks = ConcurrentHashMap.newKeySet();
+    private final SqlDeliveryRepository deliveryRepo;
+    private final SqlGuildDistributionRepository guildDistRepo;
     private HikariDataSource dataSource;
 
     public SqlDailyRewardsStorage(Plugin plugin, StorageType type) {
         this.plugin = plugin;
         this.type = type;
-
-        String prefix = sanitizePrefix(
+        this.prefix = SqlDialectHelper.sanitizePrefix(
                 plugin.getConfig().getString("database.table-prefix", "kzdailyrewards_")
         );
         this.metaTable = prefix + "metadata";
@@ -60,16 +67,46 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
         this.queuedTable = prefix + "queued_rewards";
         this.guildsTable = prefix + "guilds";
         this.locksTable = prefix + "claim_locks";
+        this.deliveryRepo = new SqlDeliveryRepository(type, prefix);
+        this.guildDistRepo = new SqlGuildDistributionRepository(type, prefix);
+    }
+
+    @Override
+    public LockingCapability getLockingCapability() {
+        return switch (type) {
+            case MYSQL, MARIADB, POSTGRESQL -> LockingCapability.DISTRIBUTED_ATOMIC;
+            case SQLITE -> LockingCapability.LOCAL_HOST_SQLITE;
+            case CLICKHOUSE -> LockingCapability.UNSUPPORTED_MULTI_SERVER;
+            default -> LockingCapability.SINGLE_PROCESS_ONLY;
+        };
     }
 
     @Override
     public void init() throws Exception {
+        ClassLoader cl = plugin.getClass().getClassLoader();
+        SqlDialectHelper.ensureDriverPresent(type, cl);
+
+        if (type == StorageType.CLICKHOUSE && plugin.getConfig().getBoolean("network.multi-server", false)) {
+            throw new IllegalStateException(
+                    "Invalid configuration: database.active-db=clickhouse cannot be used with network.multi-server=true. "
+                            + "ClickHouse ReplacingMergeTree lacks ACID transactions and atomic distributed locks. "
+                            + "Use MySQL, MariaDB, PostgreSQL, or MongoDB for multi-server coordination."
+            );
+        }
+        if (type == StorageType.CLICKHOUSE) {
+            plugin.getLogger().warning(
+                    "[Storage] ClickHouse selected: distributed multi-server locking is DISABLED ("
+                            + getLockingCapability().getDescription()
+                            + "). Do NOT share one ClickHouse instance across multiple proxy backends."
+            );
+        }
+
         ClassLoader previousCl = Thread.currentThread().getContextClassLoader();
-        Thread.currentThread().setContextClassLoader(plugin.getClass().getClassLoader());
+        Thread.currentThread().setContextClassLoader(cl);
         try {
             HikariConfig config = createHikariConfig();
             dataSource = new HikariDataSource(config);
-            createTables();
+            createTablesAndMigrate();
         } finally {
             Thread.currentThread().setContextClassLoader(previousCl);
         }
@@ -157,7 +194,7 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
         config.setMaximumPoolSize(poolSize);
     }
 
-    private void createTables() throws SQLException {
+    private void createTablesAndMigrate() throws SQLException {
         try (Connection conn = dataSource.getConnection();
              Statement stmt = conn.createStatement()) {
             if (type == StorageType.CLICKHOUSE) {
@@ -174,7 +211,8 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
                         + "last_processed_date Nullable(String), last_qualified_date Nullable(String), "
                         + "pending_reward_id Nullable(String), reward_attempted UInt8, referral_milestone_claimed UInt8, "
                         + "streak_seasonal_keys Int32, referral_seasonal_keys Int32, "
-                        + "claimed_streak_milestones String, claimed_referral_milestones String, updated_at Int64"
+                        + "claimed_streak_milestones String, claimed_referral_milestones String, "
+                        + "version Int64 DEFAULT 0, updated_at Int64"
                         + ") ENGINE = ReplacingMergeTree(updated_at) ORDER BY uuid");
                 stmt.execute("CREATE TABLE IF NOT EXISTS " + daysTable + " ("
                         + "uuid String, play_date String, seconds Int64, updated_at Int64"
@@ -192,10 +230,13 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
                         + "total_qualified_days Int32, completed_streak_cycles Int32, "
                         + "last_processed_date Nullable(String), last_qualified_date Nullable(String), "
                         + "last_qualified_members Int32, total_rewards_granted Int32, "
-                        + "claimed_streak_milestones String, claimed_size_milestones String, updated_at Int64"
+                        + "claimed_streak_milestones String, claimed_size_milestones String, "
+                        + "version Int64 DEFAULT 0, last_fencing_token Int64 DEFAULT 0, updated_at Int64"
                         + ") ENGINE = ReplacingMergeTree(updated_at) ORDER BY guild_id");
                 stmt.execute("CREATE TABLE IF NOT EXISTS " + locksTable + " ("
-                        + "lock_key String, owner_server String, acquired_at Int64"
+                        + "lock_key String, owner_server String, ownership_token String DEFAULT '', "
+                        + "fencing_token Int64 DEFAULT 1, acquired_at Int64, heartbeat_at Int64 DEFAULT 0, "
+                        + "expires_at Int64 DEFAULT 0, status String DEFAULT 'ACTIVE', completed_at Int64 DEFAULT 0"
                         + ") ENGINE = ReplacingMergeTree(acquired_at) ORDER BY lock_key");
             } else {
                 stmt.execute("CREATE TABLE IF NOT EXISTS " + metaTable + " ("
@@ -211,7 +252,7 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
                         + "pending_reward_id VARCHAR(128), reward_attempted BOOLEAN NOT NULL, "
                         + "referral_milestone_claimed BOOLEAN NOT NULL, streak_seasonal_keys INT NOT NULL, "
                         + "referral_seasonal_keys INT NOT NULL, claimed_streak_milestones TEXT NOT NULL, "
-                        + "claimed_referral_milestones TEXT NOT NULL, updated_at BIGINT NOT NULL)");
+                        + "claimed_referral_milestones TEXT NOT NULL, version BIGINT NOT NULL DEFAULT 0, updated_at BIGINT NOT NULL)");
                 stmt.execute("CREATE TABLE IF NOT EXISTS " + daysTable + " ("
                         + "uuid VARCHAR(36) NOT NULL, play_date VARCHAR(10) NOT NULL, "
                         + "seconds BIGINT NOT NULL, updated_at BIGINT NOT NULL, PRIMARY KEY (uuid, play_date))");
@@ -228,38 +269,122 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
                         + "total_qualified_days INT NOT NULL DEFAULT 0, completed_streak_cycles INT NOT NULL DEFAULT 0, "
                         + "last_processed_date VARCHAR(10), last_qualified_date VARCHAR(10), "
                         + "last_qualified_members INT NOT NULL, total_rewards_granted INT NOT NULL, "
-                        + "claimed_streak_milestones TEXT NOT NULL, claimed_size_milestones TEXT NOT NULL, updated_at BIGINT NOT NULL)");
+                        + "claimed_streak_milestones TEXT NOT NULL, claimed_size_milestones TEXT NOT NULL, "
+                        + "version BIGINT NOT NULL DEFAULT 0, last_fencing_token BIGINT NOT NULL DEFAULT 0, updated_at BIGINT NOT NULL)");
                 stmt.execute("CREATE TABLE IF NOT EXISTS " + locksTable + " ("
-                        + "lock_key VARCHAR(160) PRIMARY KEY, owner_server VARCHAR(64) NOT NULL, acquired_at BIGINT NOT NULL)");
+                        + "lock_key VARCHAR(160) PRIMARY KEY, owner_server VARCHAR(64) NOT NULL, "
+                        + "ownership_token VARCHAR(64) NOT NULL DEFAULT '', fencing_token BIGINT NOT NULL DEFAULT 1, "
+                        + "acquired_at BIGINT NOT NULL, heartbeat_at BIGINT NOT NULL DEFAULT 0, "
+                        + "expires_at BIGINT NOT NULL DEFAULT 0, status VARCHAR(24) NOT NULL DEFAULT 'ACTIVE', "
+                        + "completed_at BIGINT NOT NULL DEFAULT 0)");
             }
 
+            deliveryRepo.createTables(conn, stmt);
+            guildDistRepo.createTables(conn, stmt);
+
             String intDef = type == StorageType.CLICKHOUSE ? "Int32 DEFAULT 0" : "INT NOT NULL DEFAULT 0";
-            ensureColumn(stmt, playersTable, "total_qualified_days", intDef);
-            ensureColumn(stmt, playersTable, "completed_streak_cycles", intDef);
-            ensureColumn(stmt, playersTable, "total_streak_rewards", intDef);
-            ensureColumn(stmt, playersTable, "total_referral_rewards", intDef);
-            ensureColumn(stmt, guildsTable, "total_qualified_days", intDef);
-            ensureColumn(stmt, guildsTable, "completed_streak_cycles", intDef);
+            String bigIntDef = type == StorageType.CLICKHOUSE ? "Int64 DEFAULT 0" : "BIGINT NOT NULL DEFAULT 0";
+            String strDef = type == StorageType.CLICKHOUSE ? "String DEFAULT ''" : "VARCHAR(64) NOT NULL DEFAULT ''";
+            String statusDef = type == StorageType.CLICKHOUSE ? "String DEFAULT 'ACTIVE'" : "VARCHAR(24) NOT NULL DEFAULT 'ACTIVE'";
+
+            SqlDialectHelper.ensureColumn(stmt, playersTable, "total_qualified_days", intDef);
+            SqlDialectHelper.ensureColumn(stmt, playersTable, "completed_streak_cycles", intDef);
+            SqlDialectHelper.ensureColumn(stmt, playersTable, "total_streak_rewards", intDef);
+            SqlDialectHelper.ensureColumn(stmt, playersTable, "total_referral_rewards", intDef);
+            SqlDialectHelper.ensureColumn(stmt, playersTable, "version", bigIntDef);
+
+            SqlDialectHelper.ensureColumn(stmt, guildsTable, "total_qualified_days", intDef);
+            SqlDialectHelper.ensureColumn(stmt, guildsTable, "completed_streak_cycles", intDef);
+            SqlDialectHelper.ensureColumn(stmt, guildsTable, "version", bigIntDef);
+            SqlDialectHelper.ensureColumn(stmt, guildsTable, "last_fencing_token", bigIntDef);
+
+            SqlDialectHelper.ensureColumn(stmt, locksTable, "ownership_token", strDef);
+            SqlDialectHelper.ensureColumn(stmt, locksTable, "fencing_token", type == StorageType.CLICKHOUSE ? "Int64 DEFAULT 1" : "BIGINT NOT NULL DEFAULT 1");
+            SqlDialectHelper.ensureColumn(stmt, locksTable, "heartbeat_at", bigIntDef);
+            SqlDialectHelper.ensureColumn(stmt, locksTable, "expires_at", bigIntDef);
+            SqlDialectHelper.ensureColumn(stmt, locksTable, "status", statusDef);
+            SqlDialectHelper.ensureColumn(stmt, locksTable, "completed_at", bigIntDef);
+
+            SqlDialectHelper.ensureIndex(conn, stmt, type, locksTable,
+                    "idx_" + locksTable + "_status_exp", "status, expires_at", false);
+            SqlDialectHelper.ensureIndex(conn, stmt, type, locksTable,
+                    "idx_" + locksTable + "_status_done", "status, completed_at", false);
+
+            runSchemaMigrations(conn);
         }
     }
 
-    private void ensureColumn(Statement stmt, String table, String column, String definition) throws SQLException {
-        Set<String> cols = new HashSet<>();
-        try (ResultSet rs = stmt.executeQuery("SELECT * FROM " + table + " WHERE 1 = 0")) {
-            ResultSetMetaData meta = rs.getMetaData();
-            for (int i = 1; i <= meta.getColumnCount(); i++) {
-                cols.add(meta.getColumnName(i).toLowerCase(Locale.ROOT));
+    private void runSchemaMigrations(Connection conn) throws SQLException {
+        int currentVersion = readSchemaVersion(conn);
+        if (currentVersion >= TARGET_SCHEMA_VERSION) {
+            return;
+        }
+        if (type == StorageType.CLICKHOUSE) {
+            writeSchemaVersion(conn, TARGET_SCHEMA_VERSION);
+            return;
+        }
+
+        SqlDialectHelper.executeInTransaction(conn, type, () -> {
+            int rechecked = readSchemaVersion(conn);
+            if (rechecked >= TARGET_SCHEMA_VERSION) {
+                return;
+            }
+            if (rechecked < 2) {
+                // Classify legacy claim locks cleanly without deleting completed locks or leaving stuck rollover locks.
+                try (Statement s = conn.createStatement()) {
+                    s.executeUpdate("UPDATE " + locksTable
+                            + " SET status = 'EXPIRED', expires_at = acquired_at "
+                            + "WHERE status = 'ACTIVE' AND expires_at = 0 "
+                            + "AND (lock_key LIKE 'rollover:%' OR lock_key LIKE 'guild_rollover:%' OR lock_key LIKE 'guild_size_scan%')");
+                    s.executeUpdate("UPDATE " + locksTable
+                            + " SET status = 'COMPLETED', completed_at = acquired_at, expires_at = 0 "
+                            + "WHERE status = 'ACTIVE' AND expires_at = 0");
+                }
+                deliveryRepo.migrateLegacyQueuedRows(conn);
+            }
+            writeSchemaVersion(conn, TARGET_SCHEMA_VERSION);
+        });
+    }
+
+    private int readSchemaVersion(Connection conn) throws SQLException {
+        String mod = SqlDialectHelper.finalMod(type);
+        try (PreparedStatement stmt = conn.prepareStatement(
+                "SELECT meta_value FROM " + metaTable + mod + " WHERE meta_key = 'schema_version'")) {
+            try (ResultSet rs = stmt.executeQuery()) {
+                if (rs.next()) {
+                    String val = rs.getString("meta_value");
+                    if (val != null) {
+                        try {
+                            return Integer.parseInt(val.trim());
+                        } catch (NumberFormatException ignored) {
+                        }
+                    }
+                }
             }
         }
-        if (!cols.contains(column.toLowerCase(Locale.ROOT))) {
-            stmt.execute("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition);
+        return 1;
+    }
+
+    private void writeSchemaVersion(Connection conn, int version) throws SQLException {
+        String sql = switch (type) {
+            case MYSQL, MARIADB -> "INSERT INTO " + metaTable + " (meta_key, meta_value, updated_at) VALUES (?, ?, ?) "
+                    + "ON DUPLICATE KEY UPDATE meta_value = VALUES(meta_value), updated_at = VALUES(updated_at)";
+            case CLICKHOUSE -> "INSERT INTO " + metaTable + " (meta_key, meta_value, updated_at) VALUES (?, ?, ?)";
+            default -> "INSERT INTO " + metaTable + " (meta_key, meta_value, updated_at) VALUES (?, ?, ?) "
+                    + "ON CONFLICT (meta_key) DO UPDATE SET meta_value = excluded.meta_value, updated_at = excluded.updated_at";
+        };
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setString(1, "schema_version");
+            stmt.setString(2, Integer.toString(version));
+            stmt.setLong(3, System.currentTimeMillis());
+            stmt.executeUpdate();
         }
     }
 
     @Override
     public PluginState load() throws SQLException {
         PluginState state = new PluginState();
-        String finalMod = type == StorageType.CLICKHOUSE ? " FINAL" : "";
+        String finalMod = SqlDialectHelper.finalMod(type);
 
         try (Connection conn = dataSource.getConnection();
              Statement stmt = conn.createStatement()) {
@@ -285,25 +410,8 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
             }
 
             Map<UUID, List<QueuedReward>> queuedByPlayer = new HashMap<>();
-            String queuedQuery = type == StorageType.CLICKHOUSE
-                    ? "SELECT claim_id, uuid, kind, milestone, reward_name, commands, message, broadcast, count_as_key, created_at, active FROM "
-                            + queuedTable + " FINAL"
-                    : "SELECT claim_id, uuid, kind, milestone, reward_name, commands, message, broadcast, count_as_key, created_at FROM "
-                            + queuedTable;
-
-            try (ResultSet rs = stmt.executeQuery(queuedQuery)) {
-                while (rs.next()) {
-                    if (type == StorageType.CLICKHOUSE && rs.getInt("active") == 0) {
-                        continue;
-                    }
-                    try {
-                        UUID uuid = UUID.fromString(rs.getString("uuid"));
-                        queuedByPlayer.computeIfAbsent(uuid, ignored -> new ArrayList<>())
-                                .add(readQueuedRow(rs));
-                    } catch (IllegalArgumentException ignored) {
-                    }
-                }
-            }
+            loadActiveQueuedFromDeliveries(conn, null, queuedByPlayer);
+            loadLegacyQueuedRowsFallback(conn, null, queuedByPlayer);
 
             try (ResultSet rs = stmt.executeQuery("SELECT * FROM " + playersTable + finalMod)) {
                 while (rs.next()) {
@@ -358,6 +466,97 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
         return state;
     }
 
+    private void loadActiveQueuedFromDeliveries(
+            Connection conn,
+            UUID filterUuid,
+            Map<UUID, List<QueuedReward>> queuedByPlayer
+    ) throws SQLException {
+        String mod = SqlDialectHelper.finalMod(type);
+        String deliveriesTable = prefix + "deliveries";
+        String actionsTable = prefix + "delivery_actions";
+        String sql = filterUuid == null
+                ? "SELECT * FROM " + deliveriesTable + mod + " WHERE status IN ('PENDING', 'PARTIALLY_DELIVERED', 'RETRY_PENDING')"
+                : "SELECT * FROM " + deliveriesTable + mod + " WHERE player_uuid = ? AND status IN ('PENDING', 'PARTIALLY_DELIVERED', 'RETRY_PENDING')";
+
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+            if (filterUuid != null) {
+                stmt.setString(1, filterUuid.toString());
+            }
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    UUID uuid;
+                    try {
+                        uuid = UUID.fromString(rs.getString("player_uuid"));
+                    } catch (IllegalArgumentException ignored) {
+                        continue;
+                    }
+                    String deliveryId = rs.getString("delivery_id");
+                    List<String> cmds = new ArrayList<>();
+                    try (PreparedStatement aStmt = conn.prepareStatement(
+                            "SELECT command_def FROM " + actionsTable + mod + " WHERE delivery_id = ? ORDER BY action_index ASC")) {
+                        aStmt.setString(1, deliveryId);
+                        try (ResultSet ars = aStmt.executeQuery()) {
+                            while (ars.next()) {
+                                cmds.add(ars.getString("command_def"));
+                            }
+                        }
+                    }
+                    boolean countKey = type == StorageType.CLICKHOUSE
+                            ? rs.getInt("count_as_key") != 0
+                            : rs.getBoolean("count_as_key");
+                    queuedByPlayer.computeIfAbsent(uuid, ignored -> new ArrayList<>())
+                            .add(new QueuedReward(
+                                    deliveryId,
+                                    rs.getString("kind"),
+                                    rs.getInt("milestone"),
+                                    rs.getString("reward_name"),
+                                    cmds,
+                                    rs.getString("message"),
+                                    rs.getString("broadcast"),
+                                    countKey,
+                                    rs.getLong("created_at")
+                            ));
+                }
+            }
+        }
+    }
+
+    private void loadLegacyQueuedRowsFallback(
+            Connection conn,
+            UUID filterUuid,
+            Map<UUID, List<QueuedReward>> queuedByPlayer
+    ) throws SQLException {
+        String mod = SqlDialectHelper.finalMod(type);
+        String sql = filterUuid == null
+                ? (type == StorageType.CLICKHOUSE
+                        ? "SELECT claim_id, uuid, kind, milestone, reward_name, commands, message, broadcast, count_as_key, created_at, active FROM " + queuedTable + mod
+                        : "SELECT claim_id, uuid, kind, milestone, reward_name, commands, message, broadcast, count_as_key, created_at FROM " + queuedTable)
+                : (type == StorageType.CLICKHOUSE
+                        ? "SELECT claim_id, uuid, kind, milestone, reward_name, commands, message, broadcast, count_as_key, created_at, active FROM " + queuedTable + mod + " WHERE uuid = ?"
+                        : "SELECT claim_id, uuid, kind, milestone, reward_name, commands, message, broadcast, count_as_key, created_at FROM " + queuedTable + " WHERE uuid = ?");
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+            if (filterUuid != null) {
+                stmt.setString(1, filterUuid.toString());
+            }
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    if (type == StorageType.CLICKHOUSE && rs.getInt("active") == 0) {
+                        continue;
+                    }
+                    try {
+                        UUID uuid = UUID.fromString(rs.getString("uuid"));
+                        QueuedReward qr = readQueuedRow(rs);
+                        List<QueuedReward> list = queuedByPlayer.computeIfAbsent(uuid, ignored -> new ArrayList<>());
+                        if (list.stream().noneMatch(e -> e.claimId().equals(qr.claimId()))) {
+                            list.add(qr);
+                        }
+                    } catch (IllegalArgumentException ignored) {
+                    }
+                }
+            }
+        }
+    }
+
     private PlayerRecord readPlayerRow(ResultSet rs, Map<UUID, List<QueuedReward>> queuedByPlayer) throws SQLException {
         UUID uuid;
         try {
@@ -385,6 +584,10 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
                 rs.getInt("total_streak_rewards"),
                 rs.getInt("total_referral_rewards")
         );
+        try {
+            record.setRemoteVersion(rs.getLong("version"));
+        } catch (SQLException ignored) {
+        }
         record.loadClaimedStreakMilestones(parseIntSet(rs.getString("claimed_streak_milestones")));
 
         Set<Integer> referralSet = parseIntSet(rs.getString("claimed_referral_milestones"));
@@ -441,6 +644,11 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
                 rs.getInt("total_qualified_days"),
                 rs.getInt("completed_streak_cycles")
         );
+        try {
+            gRecord.setRemoteVersion(rs.getLong("version"));
+            gRecord.setLastFencingToken(rs.getLong("last_fencing_token"));
+        } catch (SQLException ignored) {
+        }
         return gRecord;
     }
 
@@ -449,27 +657,12 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
         if (uuid == null) {
             return Optional.empty();
         }
-        String finalMod = type == StorageType.CLICKHOUSE ? " FINAL" : "";
+        String finalMod = SqlDialectHelper.finalMod(type);
         String uuidStr = uuid.toString();
         try (Connection conn = dataSource.getConnection()) {
             Map<UUID, List<QueuedReward>> queuedByPlayer = new HashMap<>();
-            String queuedQuery = type == StorageType.CLICKHOUSE
-                    ? "SELECT claim_id, uuid, kind, milestone, reward_name, commands, message, broadcast, count_as_key, created_at, active FROM "
-                            + queuedTable + " FINAL WHERE uuid = ?"
-                    : "SELECT claim_id, uuid, kind, milestone, reward_name, commands, message, broadcast, count_as_key, created_at FROM "
-                            + queuedTable + " WHERE uuid = ?";
-            try (PreparedStatement qStmt = conn.prepareStatement(queuedQuery)) {
-                qStmt.setString(1, uuidStr);
-                try (ResultSet rs = qStmt.executeQuery()) {
-                    while (rs.next()) {
-                        if (type == StorageType.CLICKHOUSE && rs.getInt("active") == 0) {
-                            continue;
-                        }
-                        queuedByPlayer.computeIfAbsent(uuid, ignored -> new ArrayList<>())
-                                .add(readQueuedRow(rs));
-                    }
-                }
-            }
+            loadActiveQueuedFromDeliveries(conn, uuid, queuedByPlayer);
+            loadLegacyQueuedRowsFallback(conn, uuid, queuedByPlayer);
 
             PlayerRecord record = null;
             try (PreparedStatement pStmt = conn.prepareStatement(
@@ -528,8 +721,8 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
         if (name == null || name.isBlank()) {
             return Optional.empty();
         }
-        String finalMod = type == StorageType.CLICKHOUSE ? " FINAL" : "";
-        String lower = name.trim().toLowerCase(java.util.Locale.ROOT);
+        String finalMod = SqlDialectHelper.finalMod(type);
+        String lower = name.trim().toLowerCase(Locale.ROOT);
         UUID matchedUuid = null;
         try (Connection conn = dataSource.getConnection();
              PreparedStatement stmt = conn.prepareStatement(
@@ -552,7 +745,7 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
         if (guildId <= 0L) {
             return Optional.empty();
         }
-        String finalMod = type == StorageType.CLICKHOUSE ? " FINAL" : "";
+        String finalMod = SqlDialectHelper.finalMod(type);
         try (Connection conn = dataSource.getConnection();
              PreparedStatement stmt = conn.prepareStatement(
                      "SELECT * FROM " + guildsTable + finalMod + " WHERE guild_id = ?")) {
@@ -589,12 +782,7 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
 
         long now = System.currentTimeMillis();
         try (Connection conn = dataSource.getConnection()) {
-            boolean useTx = type != StorageType.CLICKHOUSE;
-            if (useTx) {
-                conn.setAutoCommit(false);
-            }
-
-            try {
+            SqlDialectHelper.executeInTransaction(conn, type, () -> {
                 upsertMeta(conn, trackingStart, lastProcessed, now);
                 upsertOnlineDates(conn, onlineDates, now);
                 if (!snapshots.isEmpty()) {
@@ -604,26 +792,7 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
                 if (!guildSnapshots.isEmpty()) {
                     upsertGuilds(conn, guildSnapshots, now);
                 }
-                if (useTx) {
-                    conn.commit();
-                }
-            } catch (SQLException exception) {
-                if (useTx) {
-                    try {
-                        conn.rollback();
-                    } catch (SQLException rollbackEx) {
-                        exception.addSuppressed(rollbackEx);
-                    }
-                }
-                throw exception;
-            } finally {
-                if (useTx) {
-                    try {
-                        conn.setAutoCommit(true);
-                    } catch (SQLException ignored) {
-                    }
-                }
-            }
+            });
         }
 
         markPlayersSaved(dirty, snapshots);
@@ -641,37 +810,14 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
         PlayerRecord.Snapshot snap = record.snapshot();
         long now = System.currentTimeMillis();
         try (Connection conn = dataSource.getConnection()) {
-            boolean useTx = type != StorageType.CLICKHOUSE;
-            if (useTx) {
-                conn.setAutoCommit(false);
-            }
-            try {
+            SqlDialectHelper.executeInTransaction(conn, type, () -> {
                 if (metaSource != null) {
                     upsertOnlineDates(conn, Set.copyOf(metaSource.getOnlineDates()), now);
                 }
                 List<PlayerRecord.Snapshot> single = List.of(snap);
                 upsertPlayersAndDays(conn, single, now);
                 syncQueuedRewards(conn, single, now);
-                if (useTx) {
-                    conn.commit();
-                }
-            } catch (SQLException ex) {
-                if (useTx) {
-                    try {
-                        conn.rollback();
-                    } catch (SQLException rollbackEx) {
-                        ex.addSuppressed(rollbackEx);
-                    }
-                }
-                throw ex;
-            } finally {
-                if (useTx) {
-                    try {
-                        conn.setAutoCommit(true);
-                    } catch (SQLException ignored) {
-                    }
-                }
-            }
+            });
         }
         markPlayersSaved(List.of(record), List.of(snap));
     }
@@ -684,34 +830,97 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
         GuildRecord.Snapshot snap = record.snapshot();
         long now = System.currentTimeMillis();
         try (Connection conn = dataSource.getConnection()) {
-            boolean useTx = type != StorageType.CLICKHOUSE;
-            if (useTx) {
-                conn.setAutoCommit(false);
-            }
-            try {
-                upsertGuilds(conn, List.of(snap), now);
-                if (useTx) {
-                    conn.commit();
-                }
-            } catch (SQLException ex) {
-                if (useTx) {
-                    try {
-                        conn.rollback();
-                    } catch (SQLException rollbackEx) {
-                        ex.addSuppressed(rollbackEx);
-                    }
-                }
-                throw ex;
-            } finally {
-                if (useTx) {
-                    try {
-                        conn.setAutoCommit(true);
-                    } catch (SQLException ignored) {
-                    }
-                }
-            }
+            SqlDialectHelper.executeInTransaction(conn, type, () -> upsertGuilds(conn, List.of(snap), now));
         }
         record.markSaved(snap.version(), snap.adminOverwrite());
+    }
+
+    @Override
+    public boolean saveGuildWithFencing(GuildRecord record, LeaseResult lease) throws SQLException {
+        if (record == null) {
+            return false;
+        }
+        GuildRecord.Snapshot snap = record.snapshot();
+        long now = System.currentTimeMillis();
+
+        if (type == StorageType.CLICKHOUSE || !getLockingCapability().supportsAtomicLeases()
+                || lease == null || !lease.acquired()) {
+            saveGuild(record);
+            return true;
+        }
+
+        try (Connection conn = dataSource.getConnection()) {
+            final boolean[] committed = {false};
+            SqlDialectHelper.executeInTransaction(conn, type, () -> {
+                // 1. Validate lease is STILL active with our exact ownership_token.
+                try (PreparedStatement checkLease = conn.prepareStatement(
+                        "SELECT 1 FROM " + locksTable
+                                + " WHERE lock_key = ? AND owner_server = ? AND ownership_token = ? "
+                                + "AND status = 'ACTIVE' AND expires_at >= ?")) {
+                    checkLease.setString(1, lease.lockKey());
+                    checkLease.setString(2, lease.ownerServer());
+                    checkLease.setString(3, lease.ownershipToken());
+                    checkLease.setLong(4, now);
+                    try (ResultSet rs = checkLease.executeQuery()) {
+                        if (!rs.next()) {
+                            return;
+                        }
+                    }
+                }
+
+                // 2. Ensure guild row exists cleanly.
+                String insStub = SqlDialectHelper.isMysqlFamily(type)
+                        ? "INSERT IGNORE INTO " + guildsTable
+                                + " (guild_id, name, current_streak, longest_streak, total_qualified_days, completed_streak_cycles, "
+                                + "last_processed_date, last_qualified_date, last_qualified_members, total_rewards_granted, "
+                                + "claimed_streak_milestones, claimed_size_milestones, version, last_fencing_token, updated_at) "
+                                + "VALUES (?, ?, 0, 0, 0, 0, NULL, NULL, 0, 0, '', '', 0, 0, ?)"
+                        : "INSERT INTO " + guildsTable
+                                + " (guild_id, name, current_streak, longest_streak, total_qualified_days, completed_streak_cycles, "
+                                + "last_processed_date, last_qualified_date, last_qualified_members, total_rewards_granted, "
+                                + "claimed_streak_milestones, claimed_size_milestones, version, last_fencing_token, updated_at) "
+                                + "VALUES (?, ?, 0, 0, 0, 0, NULL, NULL, 0, 0, '', '', 0, 0, ?) ON CONFLICT (guild_id) DO NOTHING";
+                try (PreparedStatement stub = conn.prepareStatement(insStub)) {
+                    stub.setLong(1, snap.guildId());
+                    stub.setString(2, snap.name() == null || snap.name().isBlank() ? ("Guild#" + snap.guildId()) : snap.name());
+                    stub.setLong(3, now);
+                    stub.executeUpdate();
+                }
+
+                // 3. Fenced conditional UPDATE: fails if a newer fencing_token already wrote!
+                String fencedUpdate = "UPDATE " + guildsTable
+                        + " SET name = ?, current_streak = ?, longest_streak = ?, total_qualified_days = ?, "
+                        + "completed_streak_cycles = ?, last_processed_date = ?, last_qualified_date = ?, "
+                        + "last_qualified_members = ?, claimed_streak_milestones = ?, claimed_size_milestones = ?, "
+                        + "version = version + 1, last_fencing_token = ?, updated_at = ? "
+                        + "WHERE guild_id = ? AND last_fencing_token <= ?";
+                int updated;
+                try (PreparedStatement upd = conn.prepareStatement(fencedUpdate)) {
+                    upd.setString(1, snap.name() == null || snap.name().isBlank() ? ("Guild#" + snap.guildId()) : snap.name());
+                    upd.setInt(2, snap.currentStreak());
+                    upd.setInt(3, snap.longestStreak());
+                    upd.setInt(4, snap.totalQualifiedDays());
+                    upd.setInt(5, snap.completedStreakCycles());
+                    upd.setString(6, dateString(snap.lastProcessedDate()));
+                    upd.setString(7, dateString(snap.lastQualifiedDate()));
+                    upd.setInt(8, snap.lastQualifiedMembers());
+                    upd.setString(9, joinIntSet(snap.claimedStreakMilestones()));
+                    upd.setString(10, joinIntSet(snap.claimedSizeMilestones()));
+                    upd.setLong(11, lease.fencingToken());
+                    upd.setLong(12, now);
+                    upd.setLong(13, snap.guildId());
+                    upd.setLong(14, lease.fencingToken());
+                    updated = upd.executeUpdate();
+                }
+                committed[0] = (updated == 1);
+            });
+            if (committed[0]) {
+                record.setLastFencingToken(lease.fencingToken());
+                record.markSaved(snap.version(), snap.adminOverwrite());
+                return true;
+            }
+            return false;
+        }
     }
 
     private static void markPlayersSaved(List<PlayerRecord> dirty, List<PlayerRecord.Snapshot> snapshots) {
@@ -723,7 +932,8 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
                     s.pendingEnqueueIds(),
                     s.fullDaysSyncNeeded(),
                     s.stateVersion(),
-                    s.adminOverwrite()
+                    s.adminOverwrite(),
+                    s.dirtyFields()
             );
         }
     }
@@ -754,7 +964,7 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
                     + "last_qualified_members, total_rewards_granted, claimed_streak_milestones, claimed_size_milestones, updated_at) "
                     + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         }
-        if (type == StorageType.MYSQL || type == StorageType.MARIADB) {
+        if (SqlDialectHelper.isMysqlFamily(type)) {
             if (overwriteAll) {
                 return "INSERT INTO " + guildsTable
                         + " (guild_id, name, current_streak, longest_streak, total_qualified_days, completed_streak_cycles, "
@@ -767,9 +977,8 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
                         + "last_qualified_date = VALUES(last_qualified_date), last_qualified_members = VALUES(last_qualified_members), "
                         + "total_rewards_granted = VALUES(total_rewards_granted), "
                         + "claimed_streak_milestones = VALUES(claimed_streak_milestones), "
-                        + "claimed_size_milestones = VALUES(claimed_size_milestones), updated_at = VALUES(updated_at)";
+                        + "claimed_size_milestones = VALUES(claimed_size_milestones), version = version + 1, updated_at = VALUES(updated_at)";
             }
-            // Left-to-right MySQL SET: evaluate dependent columns BEFORE updating completed_streak_cycles and last_processed_date.
             String older = "(last_processed_date IS NOT NULL AND (VALUES(last_processed_date) IS NULL OR last_processed_date > VALUES(last_processed_date)))";
             String sameDate = "(last_processed_date IS NOT NULL AND VALUES(last_processed_date) IS NOT NULL AND last_processed_date = VALUES(last_processed_date))";
             return "INSERT INTO " + guildsTable
@@ -789,7 +998,7 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
                     + "total_rewards_granted = GREATEST(total_rewards_granted, VALUES(total_rewards_granted)), "
                     + "completed_streak_cycles = GREATEST(completed_streak_cycles, VALUES(completed_streak_cycles)), "
                     + "last_processed_date = CASE WHEN " + older + " THEN last_processed_date ELSE VALUES(last_processed_date) END, "
-                    + "updated_at = VALUES(updated_at)";
+                    + "version = version + 1, updated_at = VALUES(updated_at)";
         }
 
         if (overwriteAll) {
@@ -804,9 +1013,9 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
                     + "last_qualified_date = excluded.last_qualified_date, last_qualified_members = excluded.last_qualified_members, "
                     + "total_rewards_granted = excluded.total_rewards_granted, "
                     + "claimed_streak_milestones = excluded.claimed_streak_milestones, "
-                    + "claimed_size_milestones = excluded.claimed_size_milestones, updated_at = excluded.updated_at";
+                    + "claimed_size_milestones = excluded.claimed_size_milestones, version = " + guildsTable + ".version + 1, updated_at = excluded.updated_at";
         }
-        String maxFn = type == StorageType.SQLITE ? "MAX" : "GREATEST";
+        String maxFn = SqlDialectHelper.maxFn(type);
         String gCol = guildsTable + ".last_processed_date";
         String older = "(" + gCol + " IS NOT NULL AND (excluded.last_processed_date IS NULL OR " + gCol + " > excluded.last_processed_date))";
         String sameDate = "(" + gCol + " IS NOT NULL AND excluded.last_processed_date IS NOT NULL AND " + gCol + " = excluded.last_processed_date)";
@@ -827,7 +1036,7 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
                 + "total_rewards_granted = " + maxFn + "(" + guildsTable + ".total_rewards_granted, excluded.total_rewards_granted), "
                 + "claimed_streak_milestones = CASE WHEN " + older + " THEN " + guildsTable + ".claimed_streak_milestones ELSE excluded.claimed_streak_milestones END, "
                 + "claimed_size_milestones = CASE WHEN " + older + " THEN " + guildsTable + ".claimed_size_milestones WHEN LENGTH(" + guildsTable + ".claimed_size_milestones) > LENGTH(excluded.claimed_size_milestones) THEN " + guildsTable + ".claimed_size_milestones ELSE excluded.claimed_size_milestones END, "
-                + "updated_at = excluded.updated_at";
+                + "version = " + guildsTable + ".version + 1, updated_at = excluded.updated_at";
     }
 
     private void executeGuildUpsert(Connection conn, String sql, List<GuildRecord.Snapshot> snapshots, long now) throws SQLException {
@@ -918,7 +1127,7 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
                 + "referral_seasonal_keys, claimed_streak_milestones, claimed_referral_milestones, updated_at) "
                 + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ";
 
-        if (type == StorageType.MYSQL || type == StorageType.MARIADB) {
+        if (SqlDialectHelper.isMysqlFamily(type)) {
             if (mode == PlayerUpsertMode.PLAYTIME_ONLY) {
                 return insertHead + "ON DUPLICATE KEY UPDATE "
                         + "name = COALESCE(NULLIF(VALUES(name), 'Unknown'), name), "
@@ -934,11 +1143,10 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
                         + "reward_attempted = VALUES(reward_attempted), referral_milestone_claimed = VALUES(referral_milestone_claimed), "
                         + "streak_seasonal_keys = VALUES(streak_seasonal_keys), referral_seasonal_keys = VALUES(referral_seasonal_keys), "
                         + "claimed_streak_milestones = VALUES(claimed_streak_milestones), "
-                        + "claimed_referral_milestones = VALUES(claimed_referral_milestones), updated_at = VALUES(updated_at)";
+                        + "claimed_referral_milestones = VALUES(claimed_referral_milestones), version = version + 1, updated_at = VALUES(updated_at)";
             }
             String older = "(last_processed_date IS NOT NULL AND (VALUES(last_processed_date) IS NULL OR last_processed_date > VALUES(last_processed_date)))";
             String sameDate = "(last_processed_date IS NOT NULL AND VALUES(last_processed_date) IS NOT NULL AND last_processed_date = VALUES(last_processed_date))";
-            // MySQL SET evaluates left-to-right; dependent columns read existing counters & last_processed_date BEFORE they are overwritten.
             return insertHead + "ON DUPLICATE KEY UPDATE "
                     + "name = COALESCE(NULLIF(VALUES(name), 'Unknown'), name), "
                     + "current_streak = CASE WHEN " + older + " THEN current_streak WHEN " + sameDate + " THEN (CASE WHEN VALUES(completed_streak_cycles) > completed_streak_cycles THEN VALUES(current_streak) ELSE current_streak END) ELSE VALUES(current_streak) END, "
@@ -956,7 +1164,7 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
                     + "total_streak_rewards = GREATEST(total_streak_rewards, VALUES(total_streak_rewards)), "
                     + "total_referral_rewards = GREATEST(total_referral_rewards, VALUES(total_referral_rewards)), "
                     + "last_processed_date = CASE WHEN " + older + " THEN last_processed_date ELSE VALUES(last_processed_date) END, "
-                    + "updated_at = VALUES(updated_at)";
+                    + "version = version + 1, updated_at = VALUES(updated_at)";
         }
 
         if (mode == PlayerUpsertMode.PLAYTIME_ONLY) {
@@ -974,9 +1182,10 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
                     + "reward_attempted = excluded.reward_attempted, referral_milestone_claimed = excluded.referral_milestone_claimed, "
                     + "streak_seasonal_keys = excluded.streak_seasonal_keys, referral_seasonal_keys = excluded.referral_seasonal_keys, "
                     + "claimed_streak_milestones = excluded.claimed_streak_milestones, "
-                    + "claimed_referral_milestones = excluded.claimed_referral_milestones, updated_at = excluded.updated_at";
+                    + "claimed_referral_milestones = excluded.claimed_referral_milestones, "
+                    + "version = " + playersTable + ".version + 1, updated_at = excluded.updated_at";
         }
-        String maxFn = type == StorageType.SQLITE ? "MAX" : "GREATEST";
+        String maxFn = SqlDialectHelper.maxFn(type);
         String pCol = playersTable + ".last_processed_date";
         String older = "(" + pCol + " IS NOT NULL AND (excluded.last_processed_date IS NULL OR " + pCol + " > excluded.last_processed_date))";
         String sameDate = "(" + pCol + " IS NOT NULL AND excluded.last_processed_date IS NOT NULL AND " + pCol + " = excluded.last_processed_date)";
@@ -997,7 +1206,7 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
                 + "referral_seasonal_keys = " + maxFn + "(" + playersTable + ".referral_seasonal_keys, excluded.referral_seasonal_keys), "
                 + "claimed_streak_milestones = CASE WHEN " + older + " THEN " + playersTable + ".claimed_streak_milestones WHEN " + sameDate + " THEN (CASE WHEN excluded.total_streak_rewards > " + playersTable + ".total_streak_rewards OR excluded.completed_streak_cycles > " + playersTable + ".completed_streak_cycles THEN excluded.claimed_streak_milestones ELSE " + playersTable + ".claimed_streak_milestones END) ELSE excluded.claimed_streak_milestones END, "
                 + "claimed_referral_milestones = CASE WHEN " + older + " THEN " + playersTable + ".claimed_referral_milestones ELSE excluded.claimed_referral_milestones END, "
-                + "updated_at = excluded.updated_at";
+                + "version = " + playersTable + ".version + 1, updated_at = excluded.updated_at";
     }
 
     private void upsertPlayersAndDays(Connection conn, List<PlayerRecord.Snapshot> snapshots, long now) throws SQLException {
@@ -1136,147 +1345,369 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
 
     private void syncQueuedRewards(Connection conn, List<PlayerRecord.Snapshot> snapshots, long now) throws SQLException {
         if (type == StorageType.CLICKHOUSE) {
-            for (PlayerRecord.Snapshot s : snapshots) {
-                if (s.pendingEnqueueIds().isEmpty()) {
-                    continue;
-                }
-                String uuidStr = s.uuid().toString();
-                try (PreparedStatement ins = conn.prepareStatement(
-                        "INSERT INTO " + queuedTable
-                                + " (claim_id, uuid, kind, milestone, reward_name, commands, message, broadcast, count_as_key, created_at, active, updated_at) "
-                                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)")) {
-                    for (QueuedReward qr : s.queuedRewards()) {
-                        if (!s.pendingEnqueueIds().contains(qr.claimId())) {
-                            continue;
-                        }
-                        ins.setString(1, qr.claimId());
-                        ins.setString(2, uuidStr);
-                        ins.setString(3, qr.kind());
-                        ins.setInt(4, qr.milestone());
-                        ins.setString(5, qr.rewardName());
-                        ins.setString(6, String.join("\n", qr.commands()));
-                        ins.setString(7, qr.message());
-                        ins.setString(8, qr.broadcast());
-                        ins.setInt(9, qr.countAsSeasonalKey() ? 1 : 0);
-                        ins.setLong(10, qr.createdAt());
-                        ins.setLong(11, now);
-                        ins.addBatch();
-                    }
-                    ins.executeBatch();
-                }
-            }
             return;
         }
-
-        String insSql = (type == StorageType.MYSQL || type == StorageType.MARIADB)
-                ? "INSERT IGNORE INTO " + queuedTable
-                        + " (claim_id, uuid, kind, milestone, reward_name, commands, message, broadcast, count_as_key, created_at) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-                : "INSERT INTO " + queuedTable
-                        + " (claim_id, uuid, kind, milestone, reward_name, commands, message, broadcast, count_as_key, created_at) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (claim_id) DO NOTHING";
+        String delSql = SqlDialectHelper.isMysqlFamily(type)
+                ? "INSERT IGNORE INTO " + prefix + "deliveries "
+                        + "(delivery_id, player_uuid, player_name, kind, milestone, reward_id, reward_name, "
+                        + "require_online, count_as_key, message, broadcast, created_at, updated_at, attempt_count, "
+                        + "next_retry_at, status, processing_server, lease_expires_at, fencing_token, last_error, completed_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'PENDING', '', 0, 0, '', 0)"
+                : "INSERT INTO " + prefix + "deliveries "
+                        + "(delivery_id, player_uuid, player_name, kind, milestone, reward_id, reward_name, "
+                        + "require_online, count_as_key, message, broadcast, created_at, updated_at, attempt_count, "
+                        + "next_retry_at, status, processing_server, lease_expires_at, fencing_token, last_error, completed_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'PENDING', '', 0, 0, '', 0) "
+                        + "ON CONFLICT (delivery_id) DO NOTHING";
         boolean hasAny = false;
-        try (PreparedStatement ins = conn.prepareStatement(insSql)) {
+        List<DeliveryAction> actions = new ArrayList<>();
+        try (PreparedStatement ins = conn.prepareStatement(delSql)) {
             for (PlayerRecord.Snapshot s : snapshots) {
                 if (s.pendingEnqueueIds().isEmpty()) {
                     continue;
                 }
                 String uuidStr = s.uuid().toString();
+                String playerName = s.name() == null || s.name().isBlank() ? "Unknown" : s.name();
                 for (QueuedReward qr : s.queuedRewards()) {
                     if (!s.pendingEnqueueIds().contains(qr.claimId())) {
                         continue;
                     }
                     ins.setString(1, qr.claimId());
                     ins.setString(2, uuidStr);
-                    ins.setString(3, qr.kind());
-                    ins.setInt(4, qr.milestone());
-                    ins.setString(5, qr.rewardName());
-                    ins.setString(6, String.join("\n", qr.commands()));
-                    ins.setString(7, qr.message());
-                    ins.setString(8, qr.broadcast());
+                    ins.setString(3, playerName);
+                    ins.setString(4, qr.kind());
+                    ins.setInt(5, qr.milestone());
+                    ins.setString(6, qr.kind() + ":" + qr.milestone());
+                    ins.setString(7, qr.rewardName());
+                    ins.setBoolean(8, true);
                     ins.setBoolean(9, qr.countAsSeasonalKey());
-                    ins.setLong(10, qr.createdAt());
+                    ins.setString(10, qr.message());
+                    ins.setString(11, qr.broadcast());
+                    ins.setLong(12, qr.createdAt() > 0L ? qr.createdAt() : now);
+                    ins.setLong(13, now);
                     ins.addBatch();
                     hasAny = true;
+
+                    for (int i = 0; i < qr.commands().size(); i++) {
+                        actions.add(DeliveryAction.create(qr.claimId(), i, qr.commands().get(i)));
+                    }
                 }
             }
             if (hasAny) {
                 ins.executeBatch();
             }
         }
+        if (!actions.isEmpty()) {
+            String actSql = SqlDialectHelper.isMysqlFamily(type)
+                    ? "INSERT IGNORE INTO " + prefix + "delivery_actions "
+                            + "(action_id, delivery_id, action_index, command_def, action_type, idempotency_key, "
+                            + "status, attempt_count, last_attempt_at, completed_at, last_error) "
+                            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                    : "INSERT INTO " + prefix + "delivery_actions "
+                            + "(action_id, delivery_id, action_index, command_def, action_type, idempotency_key, "
+                            + "status, attempt_count, last_attempt_at, completed_at, last_error) "
+                            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (action_id) DO NOTHING";
+            try (PreparedStatement actStmt = conn.prepareStatement(actSql)) {
+                for (DeliveryAction a : actions) {
+                    actStmt.setString(1, a.actionId());
+                    actStmt.setString(2, a.deliveryId());
+                    actStmt.setInt(3, a.actionIndex());
+                    actStmt.setString(4, a.commandOrDefinition());
+                    actStmt.setString(5, a.actionType().name());
+                    actStmt.setString(6, a.idempotencyKey());
+                    actStmt.setString(7, a.status().name());
+                    actStmt.setInt(8, a.attemptCount());
+                    actStmt.setLong(9, a.lastAttemptAt());
+                    actStmt.setLong(10, a.completedAt());
+                    actStmt.setString(11, a.lastError());
+                    actStmt.addBatch();
+                }
+                actStmt.executeBatch();
+            }
+        }
     }
 
     @Override
     public boolean tryClaimLock(String lockKey, String ownerServer) throws SQLException {
-        if (type == StorageType.CLICKHOUSE) {
-            return clickHouseLocks.add(lockKey);
+        if (lockKey == null || lockKey.isBlank()) {
+            return false;
         }
-        String sql = (type == StorageType.MYSQL || type == StorageType.MARIADB)
-                ? "INSERT IGNORE INTO " + locksTable + " (lock_key, owner_server, acquired_at) VALUES (?, ?, ?)"
-                : "INSERT INTO " + locksTable + " (lock_key, owner_server, acquired_at) VALUES (?, ?, ?) ON CONFLICT (lock_key) DO NOTHING";
+        long now = System.currentTimeMillis();
+        if (type == StorageType.CLICKHOUSE) {
+            if (plugin.getConfig().getBoolean("network.multi-server", false)) {
+                return false;
+            }
+            try (Connection conn = dataSource.getConnection()) {
+                try (PreparedStatement check = conn.prepareStatement(
+                        "SELECT status FROM " + locksTable + " FINAL WHERE lock_key = ? LIMIT 1")) {
+                    check.setString(1, lockKey);
+                    try (ResultSet rs = check.executeQuery()) {
+                        if (rs.next()) {
+                            return false;
+                        }
+                    }
+                }
+                try (PreparedStatement ins = conn.prepareStatement(
+                        "INSERT INTO " + locksTable
+                                + " (lock_key, owner_server, ownership_token, fencing_token, acquired_at, heartbeat_at, expires_at, status, completed_at) "
+                                + "VALUES (?, ?, ?, 1, ?, ?, 0, 'COMPLETED', ?)")) {
+                    ins.setString(1, lockKey);
+                    ins.setString(2, ownerServer);
+                    ins.setString(3, UUID.randomUUID().toString());
+                    ins.setLong(4, now);
+                    ins.setLong(5, now);
+                    ins.setLong(6, now);
+                    ins.executeUpdate();
+                    return true;
+                }
+            }
+        }
+        String sql = SqlDialectHelper.isMysqlFamily(type)
+                ? "INSERT IGNORE INTO " + locksTable
+                        + " (lock_key, owner_server, ownership_token, fencing_token, acquired_at, heartbeat_at, expires_at, status, completed_at) "
+                        + "VALUES (?, ?, ?, 1, ?, ?, 0, 'COMPLETED', ?)"
+                : "INSERT INTO " + locksTable
+                        + " (lock_key, owner_server, ownership_token, fencing_token, acquired_at, heartbeat_at, expires_at, status, completed_at) "
+                        + "VALUES (?, ?, ?, 1, ?, ?, 0, 'COMPLETED', ?) ON CONFLICT (lock_key) DO NOTHING";
         try (Connection conn = dataSource.getConnection();
              PreparedStatement stmt = conn.prepareStatement(sql)) {
             stmt.setString(1, lockKey);
             stmt.setString(2, ownerServer);
-            stmt.setLong(3, System.currentTimeMillis());
+            stmt.setString(3, UUID.randomUUID().toString());
+            stmt.setLong(4, now);
+            stmt.setLong(5, now);
+            stmt.setLong(6, now);
             return stmt.executeUpdate() == 1;
         }
     }
 
     @Override
     public boolean tryAcquireLease(String leaseKey, String ownerServer, long ttlMillis) throws SQLException {
-        if (type == StorageType.CLICKHOUSE) {
-            return clickHouseLocks.add(leaseKey);
+        return tryAcquireLeaseResult(leaseKey, ownerServer, ttlMillis).acquired();
+    }
+
+    @Override
+    public LeaseResult tryAcquireLeaseResult(String leaseKey, String ownerServer, long ttlMillis) throws SQLException {
+        if (leaseKey == null || leaseKey.isBlank() || ownerServer == null || ownerServer.isBlank()) {
+            return LeaseResult.failed(leaseKey);
         }
         long now = System.currentTimeMillis();
-        long staleBefore = now - Math.max(1000L, ttlMillis);
-        try (Connection conn = dataSource.getConnection()) {
-            conn.setAutoCommit(false);
-            try {
-                try (PreparedStatement del = conn.prepareStatement(
-                        "DELETE FROM " + locksTable + " WHERE lock_key = ? AND acquired_at < ?")) {
-                    del.setString(1, leaseKey);
-                    del.setLong(2, staleBefore);
-                    del.executeUpdate();
-                }
+        long expiresAt = now + Math.max(1000L, ttlMillis);
+        String token = UUID.randomUUID().toString();
 
-                String insertSql = (type == StorageType.MYSQL || type == StorageType.MARIADB)
-                        ? "INSERT IGNORE INTO " + locksTable + " (lock_key, owner_server, acquired_at) VALUES (?, ?, ?)"
-                        : "INSERT INTO " + locksTable + " (lock_key, owner_server, acquired_at) VALUES (?, ?, ?) ON CONFLICT (lock_key) DO NOTHING";
-                boolean won;
-                try (PreparedStatement ins = conn.prepareStatement(insertSql)) {
+        if (type == StorageType.CLICKHOUSE) {
+            if (plugin.getConfig().getBoolean("network.multi-server", false)) {
+                return LeaseResult.failed(leaseKey);
+            }
+            try (Connection conn = dataSource.getConnection()) {
+                long prevFence = 0L;
+                try (PreparedStatement check = conn.prepareStatement(
+                        "SELECT fencing_token, expires_at, status FROM " + locksTable + " FINAL WHERE lock_key = ? LIMIT 1")) {
+                    check.setString(1, leaseKey);
+                    try (ResultSet rs = check.executeQuery()) {
+                        if (rs.next()) {
+                            String st = rs.getString("status");
+                            long exp = rs.getLong("expires_at");
+                            prevFence = rs.getLong("fencing_token");
+                            if ("COMPLETED".equals(st) || ("ACTIVE".equals(st) && exp >= now)) {
+                                return LeaseResult.failed(leaseKey);
+                            }
+                        }
+                    }
+                }
+                long nextFence = prevFence + 1L;
+                try (PreparedStatement ins = conn.prepareStatement(
+                        "INSERT INTO " + locksTable
+                                + " (lock_key, owner_server, ownership_token, fencing_token, acquired_at, heartbeat_at, expires_at, status, completed_at) "
+                                + "VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTIVE', 0)")) {
                     ins.setString(1, leaseKey);
                     ins.setString(2, ownerServer);
-                    ins.setLong(3, now);
-                    won = ins.executeUpdate() == 1;
+                    ins.setString(3, token);
+                    ins.setLong(4, nextFence);
+                    ins.setLong(5, now);
+                    ins.setLong(6, now);
+                    ins.setLong(7, expiresAt);
+                    ins.executeUpdate();
                 }
-                conn.commit();
-                return won;
-            } catch (SQLException ex) {
-                try {
-                    conn.rollback();
-                } catch (SQLException rollbackEx) {
-                    ex.addSuppressed(rollbackEx);
-                }
-                throw ex;
-            } finally {
-                try {
-                    conn.setAutoCommit(true);
-                } catch (SQLException ignored) {
-                }
+                return new LeaseResult(true, leaseKey, ownerServer, token, nextFence, now, now, expiresAt, "ACTIVE");
             }
+        }
+
+        try (Connection conn = dataSource.getConnection()) {
+            final LeaseResult[] result = {LeaseResult.failed(leaseKey)};
+            SqlDialectHelper.executeInTransaction(conn, type, () -> {
+                // 1. Take over expired or released lease atomically with incremented fencing token (never overwrite COMPLETED).
+                int wonUpdate;
+                try (PreparedStatement takeover = conn.prepareStatement(
+                        "UPDATE " + locksTable
+                                + " SET owner_server = ?, ownership_token = ?, fencing_token = fencing_token + 1, "
+                                + "acquired_at = ?, heartbeat_at = ?, expires_at = ?, status = 'ACTIVE', completed_at = 0 "
+                                + "WHERE lock_key = ? AND status <> 'COMPLETED' "
+                                + "AND (status IN ('RELEASED', 'EXPIRED') OR expires_at < ?)")) {
+                    takeover.setString(1, ownerServer);
+                    takeover.setString(2, token);
+                    takeover.setLong(3, now);
+                    takeover.setLong(4, now);
+                    takeover.setLong(5, expiresAt);
+                    takeover.setString(6, leaseKey);
+                    takeover.setLong(7, now);
+                    wonUpdate = takeover.executeUpdate();
+                }
+
+                boolean won = wonUpdate == 1;
+                if (!won) {
+                    String insSql = SqlDialectHelper.isMysqlFamily(type)
+                            ? "INSERT IGNORE INTO " + locksTable
+                                    + " (lock_key, owner_server, ownership_token, fencing_token, acquired_at, heartbeat_at, expires_at, status, completed_at) "
+                                    + "VALUES (?, ?, ?, 1, ?, ?, ?, 'ACTIVE', 0)"
+                            : "INSERT INTO " + locksTable
+                                    + " (lock_key, owner_server, ownership_token, fencing_token, acquired_at, heartbeat_at, expires_at, status, completed_at) "
+                                    + "VALUES (?, ?, ?, 1, ?, ?, ?, 'ACTIVE', 0) ON CONFLICT (lock_key) DO NOTHING";
+                    try (PreparedStatement ins = conn.prepareStatement(insSql)) {
+                        ins.setString(1, leaseKey);
+                        ins.setString(2, ownerServer);
+                        ins.setString(3, token);
+                        ins.setLong(4, now);
+                        ins.setLong(5, now);
+                        ins.setLong(6, expiresAt);
+                        won = ins.executeUpdate() == 1;
+                    }
+                }
+
+                if (won) {
+                    try (PreparedStatement sel = conn.prepareStatement(
+                            "SELECT fencing_token FROM " + locksTable + " WHERE lock_key = ? AND ownership_token = ?")) {
+                        sel.setString(1, leaseKey);
+                        sel.setString(2, token);
+                        try (ResultSet rs = sel.executeQuery()) {
+                            if (rs.next()) {
+                                long fence = rs.getLong("fencing_token");
+                                result[0] = new LeaseResult(true, leaseKey, ownerServer, token, fence, now, now, expiresAt, "ACTIVE");
+                            }
+                        }
+                    }
+                }
+            });
+            return result[0];
+        }
+    }
+
+    @Override
+    public boolean renewLease(LeaseResult lease, long ttlMillis) throws SQLException {
+        if (lease == null || !lease.acquired()) {
+            return false;
+        }
+        long now = System.currentTimeMillis();
+        long newExp = now + Math.max(1000L, ttlMillis);
+        if (type == StorageType.CLICKHOUSE) {
+            return false;
+        }
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(
+                     "UPDATE " + locksTable
+                             + " SET heartbeat_at = ?, expires_at = ? "
+                             + "WHERE lock_key = ? AND owner_server = ? AND ownership_token = ? "
+                             + "AND status = 'ACTIVE' AND expires_at >= ?")) {
+            stmt.setLong(1, now);
+            stmt.setLong(2, newExp);
+            stmt.setString(3, lease.lockKey());
+            stmt.setString(4, lease.ownerServer());
+            stmt.setString(5, lease.ownershipToken());
+            stmt.setLong(6, now);
+            return stmt.executeUpdate() == 1;
+        }
+    }
+
+    @Override
+    public boolean validateLease(LeaseResult lease) throws SQLException {
+        if (lease == null || !lease.acquired()) {
+            return false;
+        }
+        if (type == StorageType.CLICKHOUSE) {
+            return !plugin.getConfig().getBoolean("network.multi-server", false);
+        }
+        long now = System.currentTimeMillis();
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(
+                     "SELECT 1 FROM " + locksTable
+                             + " WHERE lock_key = ? AND owner_server = ? AND ownership_token = ? "
+                             + "AND status = 'ACTIVE' AND expires_at >= ?")) {
+            stmt.setString(1, lease.lockKey());
+            stmt.setString(2, lease.ownerServer());
+            stmt.setString(3, lease.ownershipToken());
+            stmt.setLong(4, now);
+            try (ResultSet rs = stmt.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+
+    @Override
+    public boolean releaseLease(LeaseResult lease) throws SQLException {
+        if (lease == null || !lease.acquired()) {
+            return false;
+        }
+        if (type == StorageType.CLICKHOUSE) {
+            return false;
+        }
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(
+                     "UPDATE " + locksTable
+                             + " SET status = 'RELEASED', expires_at = 0 "
+                             + "WHERE lock_key = ? AND owner_server = ? AND ownership_token = ? AND status = 'ACTIVE'")) {
+            stmt.setString(1, lease.lockKey());
+            stmt.setString(2, lease.ownerServer());
+            stmt.setString(3, lease.ownershipToken());
+            return stmt.executeUpdate() == 1;
+        }
+    }
+
+    @Override
+    public boolean completeLease(LeaseResult lease) throws SQLException {
+        if (lease == null || !lease.acquired()) {
+            return false;
+        }
+        long now = System.currentTimeMillis();
+        if (type == StorageType.CLICKHOUSE) {
+            try (Connection conn = dataSource.getConnection();
+                 PreparedStatement ins = conn.prepareStatement(
+                         "INSERT INTO " + locksTable
+                                 + " (lock_key, owner_server, ownership_token, fencing_token, acquired_at, heartbeat_at, expires_at, status, completed_at) "
+                                 + "VALUES (?, ?, ?, ?, ?, ?, 0, 'COMPLETED', ?)")) {
+                ins.setString(1, lease.lockKey());
+                ins.setString(2, lease.ownerServer());
+                ins.setString(3, lease.ownershipToken());
+                ins.setLong(4, lease.fencingToken());
+                ins.setLong(5, lease.acquiredAt());
+                ins.setLong(6, now);
+                ins.setLong(7, now);
+                ins.executeUpdate();
+                return true;
+            }
+        }
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(
+                     "UPDATE " + locksTable
+                             + " SET status = 'COMPLETED', completed_at = ?, expires_at = 0 "
+                             + "WHERE lock_key = ? AND owner_server = ? AND ownership_token = ? AND status = 'ACTIVE'")) {
+            stmt.setLong(1, now);
+            stmt.setString(2, lease.lockKey());
+            stmt.setString(3, lease.ownerServer());
+            stmt.setString(4, lease.ownershipToken());
+            return stmt.executeUpdate() == 1;
         }
     }
 
     @Override
     public void releaseLease(String leaseKey, String ownerServer) throws SQLException {
         if (type == StorageType.CLICKHOUSE) {
-            clickHouseLocks.remove(leaseKey);
             return;
         }
         try (Connection conn = dataSource.getConnection();
              PreparedStatement stmt = conn.prepareStatement(
-                     "DELETE FROM " + locksTable + " WHERE lock_key = ? AND owner_server = ?")) {
+                     "UPDATE " + locksTable
+                             + " SET status = 'RELEASED', expires_at = 0 "
+                             + "WHERE lock_key = ? AND owner_server = ? AND status = 'ACTIVE'")) {
             stmt.setString(1, leaseKey);
             stmt.setString(2, ownerServer);
             stmt.executeUpdate();
@@ -1286,7 +1717,6 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
     @Override
     public void deleteClaimLock(String lockKey) throws SQLException {
         if (type == StorageType.CLICKHOUSE) {
-            clickHouseLocks.remove(lockKey);
             return;
         }
         try (Connection conn = dataSource.getConnection();
@@ -1298,14 +1728,29 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
     }
 
     @Override
+    public long cleanupClaimLocks(long completedBeforeMillis, long expiredBeforeMillis) throws SQLException {
+        if (type == StorageType.CLICKHOUSE) {
+            return 0L;
+        }
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(
+                     "DELETE FROM " + locksTable + " WHERE "
+                             + "(status = 'COMPLETED' AND completed_at > 0 AND completed_at < ?) "
+                             + "OR (status IN ('RELEASED', 'EXPIRED') AND acquired_at < ?) "
+                             + "OR (status = 'ACTIVE' AND expires_at > 0 AND expires_at < ?)")) {
+            stmt.setLong(1, completedBeforeMillis);
+            stmt.setLong(2, expiredBeforeMillis);
+            stmt.setLong(3, expiredBeforeMillis);
+            return stmt.executeUpdate();
+        }
+    }
+
+    @Override
     public boolean tryConsumeQueuedReward(UUID uuid, String claimId) throws SQLException {
         if (uuid == null || claimId == null || claimId.isBlank()) {
             return false;
         }
         if (type == StorageType.CLICKHOUSE) {
-            if (!clickHouseLocks.add("queued_consume:" + claimId)) {
-                return false;
-            }
             try (Connection conn = dataSource.getConnection();
                  PreparedStatement tomb = conn.prepareStatement(
                          "INSERT INTO " + queuedTable
@@ -1315,8 +1760,8 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
                 tomb.setString(2, uuid.toString());
                 tomb.setLong(3, System.currentTimeMillis());
                 tomb.executeUpdate();
+                return true;
             }
-            return true;
         }
         try (Connection conn = dataSource.getConnection();
              PreparedStatement del = conn.prepareStatement(
@@ -1328,79 +1773,135 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
     }
 
     @Override
-    public void enqueueQueuedReward(UUID uuid, String playerName, QueuedReward reward) throws SQLException {
+    public QueueResult enqueueQueuedReward(UUID uuid, String playerName, QueuedReward reward) throws SQLException {
         if (uuid == null || reward == null) {
-            return;
+            return QueueResult.storageError("", "Missing player UUID or queued reward");
         }
-        long now = System.currentTimeMillis();
-        try (Connection conn = dataSource.getConnection()) {
-            String safeName = (playerName == null || playerName.isBlank()) ? "Unknown" : playerName;
-            String insPlayerSql = switch (type) {
-                case MYSQL, MARIADB -> "INSERT IGNORE INTO " + playersTable
-                        + " (uuid, name, current_streak, longest_streak, total_qualified_days, completed_streak_cycles, "
-                        + "total_streak_rewards, total_referral_rewards, last_processed_date, last_qualified_date, "
-                        + "pending_reward_id, reward_attempted, referral_milestone_claimed, streak_seasonal_keys, "
-                        + "referral_seasonal_keys, claimed_streak_milestones, claimed_referral_milestones, updated_at) "
-                        + "VALUES (?, ?, 0, 0, 0, 0, 0, 0, NULL, NULL, NULL, false, false, 0, 0, '', '', ?)";
-                case CLICKHOUSE -> null;
-                default -> "INSERT INTO " + playersTable
-                        + " (uuid, name, current_streak, longest_streak, total_qualified_days, completed_streak_cycles, "
-                        + "total_streak_rewards, total_referral_rewards, last_processed_date, last_qualified_date, "
-                        + "pending_reward_id, reward_attempted, referral_milestone_claimed, streak_seasonal_keys, "
-                        + "referral_seasonal_keys, claimed_streak_milestones, claimed_referral_milestones, updated_at) "
-                        + "VALUES (?, ?, 0, 0, 0, 0, 0, 0, NULL, NULL, NULL, false, false, 0, 0, '', '', ?) "
-                        + "ON CONFLICT (uuid) DO NOTHING";
-            };
-            if (insPlayerSql != null) {
-                try (PreparedStatement ps = conn.prepareStatement(insPlayerSql)) {
-                    ps.setString(1, uuid.toString());
-                    ps.setString(2, safeName);
-                    ps.setLong(3, now);
-                    ps.executeUpdate();
-                }
-            }
+        return enqueueDelivery(RewardDelivery.fromQueuedReward(uuid, playerName, reward));
+    }
 
-            if (type == StorageType.CLICKHOUSE) {
-                try (PreparedStatement ins = conn.prepareStatement(
-                        "INSERT INTO " + queuedTable
-                                + " (claim_id, uuid, kind, milestone, reward_name, commands, message, broadcast, count_as_key, created_at, active, updated_at) "
-                                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)")) {
-                    ins.setString(1, reward.claimId());
-                    ins.setString(2, uuid.toString());
-                    ins.setString(3, reward.kind());
-                    ins.setInt(4, reward.milestone());
-                    ins.setString(5, reward.rewardName());
-                    ins.setString(6, String.join("\n", reward.commands()));
-                    ins.setString(7, reward.message());
-                    ins.setString(8, reward.broadcast());
-                    ins.setInt(9, reward.countAsSeasonalKey() ? 1 : 0);
-                    ins.setLong(10, reward.createdAt());
-                    ins.setLong(11, now);
-                    ins.executeUpdate();
-                }
-            } else {
-                String insQueueSql = (type == StorageType.MYSQL || type == StorageType.MARIADB)
-                        ? "INSERT IGNORE INTO " + queuedTable
-                                + " (claim_id, uuid, kind, milestone, reward_name, commands, message, broadcast, count_as_key, created_at) "
-                                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-                        : "INSERT INTO " + queuedTable
-                                + " (claim_id, uuid, kind, milestone, reward_name, commands, message, broadcast, count_as_key, created_at) "
-                                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (claim_id) DO NOTHING";
-                try (PreparedStatement ins = conn.prepareStatement(insQueueSql)) {
-                    ins.setString(1, reward.claimId());
-                    ins.setString(2, uuid.toString());
-                    ins.setString(3, reward.kind());
-                    ins.setInt(4, reward.milestone());
-                    ins.setString(5, reward.rewardName());
-                    ins.setString(6, String.join("\n", reward.commands()));
-                    ins.setString(7, reward.message());
-                    ins.setString(8, reward.broadcast());
-                    ins.setBoolean(9, reward.countAsSeasonalKey());
-                    ins.setLong(10, reward.createdAt());
-                    ins.executeUpdate();
-                }
-            }
-        }
+    @Override
+    public QueueResult enqueueDelivery(RewardDelivery delivery) throws SQLException {
+        return deliveryRepo.enqueueDelivery(dataSource, delivery);
+    }
+
+    @Override
+    public Optional<RewardDelivery> loadDelivery(String deliveryId) throws SQLException {
+        return deliveryRepo.loadDelivery(dataSource, deliveryId);
+    }
+
+    @Override
+    public List<RewardDelivery> findDeliveriesForPlayer(UUID playerUuid, Set<DeliveryStatus> statuses) throws SQLException {
+        return deliveryRepo.findDeliveriesForPlayer(dataSource, playerUuid, statuses);
+    }
+
+    @Override
+    public List<RewardDelivery> findRecoverableDeliveries(long nowMillis, int limit) throws SQLException {
+        return deliveryRepo.findRecoverableDeliveries(dataSource, nowMillis, limit);
+    }
+
+    @Override
+    public Optional<RewardDelivery> tryClaimDelivery(String deliveryId, String serverId, long leaseDurationMillis) throws SQLException {
+        return deliveryRepo.tryClaimDelivery(dataSource, deliveryId, serverId, leaseDurationMillis);
+    }
+
+    @Override
+    public boolean updateDeliveryAction(String deliveryId, long expectedFencingToken, DeliveryAction action) throws SQLException {
+        return deliveryRepo.updateDeliveryAction(dataSource, deliveryId, expectedFencingToken, action);
+    }
+
+    @Override
+    public boolean updateDeliveryState(
+            String deliveryId,
+            long expectedFencingToken,
+            DeliveryStatus expectedCurrent,
+            DeliveryStatus nextStatus,
+            int attemptCount,
+            long nextRetryAt,
+            String processingServer,
+            long leaseExpiresAt,
+            String lastError,
+            long completedAt
+    ) throws SQLException {
+        return deliveryRepo.updateDeliveryState(
+                dataSource, deliveryId, expectedFencingToken, expectedCurrent, nextStatus,
+                attemptCount, nextRetryAt, processingServer, leaseExpiresAt, lastError, completedAt
+        );
+    }
+
+    @Override
+    public boolean releaseDeliveryLease(
+            String deliveryId,
+            String serverId,
+            long expectedFencingToken,
+            DeliveryStatus nextStatus,
+            int attemptCount,
+            long nextRetryAt,
+            String lastError
+    ) throws SQLException {
+        return deliveryRepo.releaseDeliveryLease(
+                dataSource, deliveryId, serverId, expectedFencingToken, nextStatus, attemptCount, nextRetryAt, lastError
+        );
+    }
+
+    @Override
+    public boolean adminRecoverDelivery(String deliveryId, String operator) throws SQLException {
+        return deliveryRepo.adminRecoverDelivery(dataSource, deliveryId, operator);
+    }
+
+    @Override
+    public boolean adminCancelDelivery(String deliveryId, String operator, String reason) throws SQLException {
+        return deliveryRepo.adminCancelDelivery(dataSource, deliveryId, operator, reason);
+    }
+
+    @Override
+    public Map<DeliveryStatus, Long> countDeliveriesByStatus() throws SQLException {
+        return deliveryRepo.countDeliveriesByStatus(dataSource);
+    }
+
+    @Override
+    public boolean hasIdempotencyKey(String key) throws SQLException {
+        return deliveryRepo.hasIdempotencyKey(dataSource, key);
+    }
+
+    @Override
+    public boolean tryRecordIdempotencyKey(String key, String category) throws SQLException {
+        return deliveryRepo.tryRecordIdempotencyKey(dataSource, key, category);
+    }
+
+    @Override
+    public QueueResult createGuildDistribution(GuildDistribution distribution) throws SQLException {
+        return guildDistRepo.createDistribution(dataSource, distribution);
+    }
+
+    @Override
+    public Optional<GuildDistribution> loadGuildDistribution(String distributionId) throws SQLException {
+        return guildDistRepo.loadDistribution(dataSource, distributionId);
+    }
+
+    @Override
+    public List<GuildDistribution> findGuildDistributions(long guildId, Set<DistributionStatus> statuses) throws SQLException {
+        return guildDistRepo.findDistributions(dataSource, guildId, statuses);
+    }
+
+    @Override
+    public List<GuildDistribution> findIncompleteGuildDistributions(int limit) throws SQLException {
+        return guildDistRepo.findIncompleteDistributions(dataSource, limit);
+    }
+
+    @Override
+    public boolean updateGuildRecipient(GuildRecipientDelivery recipient) throws SQLException {
+        return guildDistRepo.updateRecipient(dataSource, recipient);
+    }
+
+    @Override
+    public boolean updateGuildGlobalAction(GuildGlobalAction action) throws SQLException {
+        return guildDistRepo.updateGlobalAction(dataSource, action);
+    }
+
+    @Override
+    public boolean finalizeGuildDistribution(GuildDistribution distribution, GuildRecord guildRecord, boolean incrementRewardsGranted) throws SQLException {
+        return guildDistRepo.finalizeDistribution(dataSource, distribution, guildRecord, incrementRewardsGranted);
     }
 
     @Override
@@ -1408,14 +1909,6 @@ public final class SqlDailyRewardsStorage implements DailyRewardsBackend {
         if (dataSource != null && !dataSource.isClosed()) {
             dataSource.close();
         }
-    }
-
-    private static String sanitizePrefix(String prefix) {
-        if (prefix == null || prefix.isBlank()) {
-            return "kzdailyrewards_";
-        }
-        String sanitized = prefix.replaceAll("[^a-zA-Z0-9_]", "");
-        return sanitized.isEmpty() ? "kzdailyrewards_" : sanitized;
     }
 
     private static String dateString(LocalDate date) {

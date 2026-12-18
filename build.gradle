@@ -34,6 +34,9 @@ repositories {
     }
 }
 
+def kibbelsReferalsDir = findProperty('kibbelsReferalsDir') ?: '../KibbelsReferals/build/libs'
+def bmcGuildsJar = findProperty('bmcguildsJar') ?: '../guild plugin/BMCGuilds-2.4.8.jar'
+
 dependencies {
     compileOnly 'io.canvasmc.canvas:canvas-api:26.3.build.+'
     compileOnly 'me.clip:placeholderapi:2.11.6'
@@ -41,6 +44,8 @@ dependencies {
     compileOnly('com.github.MilkBowl:VaultAPI:1.7') {
         exclude group: 'org.bukkit', module: 'bukkit'
     }
+
+    // Provided at server runtime via Paper/Canvas library-loader in plugin.yml (`libraries:`):
     compileOnly 'com.zaxxer:HikariCP:7.1.0'
     compileOnly 'org.xerial:sqlite-jdbc:3.55.0.0'
     compileOnly 'com.mysql:mysql-connector-j:26.10.0'
@@ -48,10 +53,13 @@ dependencies {
     compileOnly 'org.postgresql:postgresql:42.7.15'
     compileOnly 'com.clickhouse:clickhouse-jdbc:0.11.3'
     compileOnly 'org.mongodb:mongodb-driver-sync:5.17.0'
-    compileOnly fileTree('../KibbelsReferals/build/libs') { include '*.jar' }
-    compileOnly files('../guild plugin/BMCGuilds-2.4.8.jar')
 
-    testImplementation files('../guild plugin/BMCGuilds-2.4.8.jar')
+    // Soft-dependency compile APIs (override with -PkibbelsReferalsDir=... -PbmcguildsJar=... or place in libs/):
+    compileOnly fileTree('libs') { include '*.jar' }
+    compileOnly fileTree(kibbelsReferalsDir) { include '*.jar' }
+    compileOnly files(bmcGuildsJar)
+
+    testImplementation files(bmcGuildsJar)
     testImplementation 'io.canvasmc.canvas:canvas-api:26.3.build.+'
     testImplementation 'com.zaxxer:HikariCP:7.1.0'
     testImplementation 'org.xerial:sqlite-jdbc:3.55.0.0'

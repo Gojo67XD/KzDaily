@@ -11,6 +11,7 @@ import com.kzdailyrewards.model.PlayerRecord;
 import com.kzdailyrewards.model.PluginState;
 import com.kzdailyrewards.model.RewardDefinition;
 import com.kzdailyrewards.storage.DailyRewardsStore;
+import com.kzdailyrewards.storage.LeaseResult;
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -43,6 +44,8 @@ public final class RewardsManager {
     private volatile GuildRewardConfig guildRewardConfig;
     private volatile ScheduledTask processingTask;
     private volatile ScheduledTask guildSizeTask;
+    private volatile ScheduledTask recoveryTask;
+    private volatile ScheduledTask lockCleanupTask;
     private volatile boolean enabled;
 
     public RewardsManager(
@@ -57,7 +60,7 @@ public final class RewardsManager {
         this.tracker = tracker;
         this.state = store.getState();
         this.guildsHook = guildsHook;
-        this.discordWebhook = new DiscordWebhookClient(plugin);
+        this.discordWebhook = new DiscordWebhookClient(plugin, store.getMetrics());
         this.rewardConfig = RewardConfig.load(plugin);
         this.guildRewardConfig = GuildRewardConfig.load(plugin);
         this.rewardService = new RewardService(
@@ -107,6 +110,14 @@ public final class RewardsManager {
         enabled = true;
         scheduleBackgroundTasks();
 
+        // Trigger immediate startup crash recovery asynchronously so expired leases and partial deliveries recover quickly.
+        plugin.getServer().getAsyncScheduler().runNow(plugin, task -> {
+            if (isRunning()) {
+                rewardService.recoverPendingDeliveries();
+                guildProcessor.resumeIncompleteDistributions();
+            }
+        });
+
         plugin.getLogger().info(
                 "KzDailyRewards engine enabled. Daily requirement: "
                         + tracker.getRequiredDailySeconds() + "s; cycle: "
@@ -114,6 +125,7 @@ public final class RewardsManager {
                         + " streak milestones, " + rewardConfig.getReferralRewards().size()
                         + " referral milestones, " + guildRewardConfig.getSizeMilestones().size()
                         + " guild size milestones); storage: " + store.getStorageType()
+                        + " (" + store.getLockingCapability() + ")"
                         + (guildsHook == null || !guildsHook.isIntegrationEnabled()
                                 ? "; guild integration disabled in config."
                                 : (guildsHook.isAvailable() ? "; BMCGuilds hooked." : "."))
@@ -142,6 +154,8 @@ public final class RewardsManager {
             if ((dateAdded && !checkpointSaved) || hasDirtyPlayers()) {
                 store.save();
             }
+            rewardService.recoverPendingDeliveries();
+            guildProcessor.resumeIncompleteDistributions();
             if (store.isSyncOnJoinQuit()) {
                 rewardService.pollOnlineQueuedRewards();
             }
@@ -201,10 +215,12 @@ public final class RewardsManager {
             }
 
             String leaseKey = "rollover:" + date;
-            if (!store.tryAcquireLease(leaseKey, 120_000L)) {
+            LeaseResult rolloverLease = store.tryAcquireLeaseResult(leaseKey, 120_000L);
+            if (!rolloverLease.acquired()) {
                 return savedAny;
             }
 
+            boolean leaseCompleted = false;
             try {
                 if (store.isSyncOnJoinQuit()) {
                     store.refreshStateFromBackend();
@@ -212,6 +228,8 @@ public final class RewardsManager {
 
                 LocalDate remoteProcessed = state.getLastProcessedDate();
                 if (remoteProcessed != null && !date.isAfter(remoteProcessed)) {
+                    store.completeLease(rolloverLease);
+                    leaseCompleted = true;
                     continue;
                 }
 
@@ -223,6 +241,8 @@ public final class RewardsManager {
                     }
                     savedAny = true;
                     plugin.getLogger().info("Preserving streaks for fully offline date " + date);
+                    store.completeLease(rolloverLease);
+                    leaseCompleted = true;
                     continue;
                 }
 
@@ -238,8 +258,12 @@ public final class RewardsManager {
                     return savedAny;
                 }
                 savedAny = true;
+                store.completeLease(rolloverLease);
+                leaseCompleted = true;
             } finally {
-                store.releaseLease(leaseKey);
+                if (!leaseCompleted) {
+                    store.releaseLease(rolloverLease);
+                }
             }
         }
 
@@ -256,6 +280,15 @@ public final class RewardsManager {
             guildSizeTask.cancel();
             guildSizeTask = null;
         }
+        if (recoveryTask != null) {
+            recoveryTask.cancel();
+            recoveryTask = null;
+        }
+        if (lockCleanupTask != null) {
+            lockCleanupTask.cancel();
+            lockCleanupTask = null;
+        }
+        discordWebhook.shutdown();
 
         boolean locked = false;
         try {
@@ -298,6 +331,14 @@ public final class RewardsManager {
             guildSizeTask.cancel();
             guildSizeTask = null;
         }
+        if (recoveryTask != null) {
+            recoveryTask.cancel();
+            recoveryTask = null;
+        }
+        if (lockCleanupTask != null) {
+            lockCleanupTask.cancel();
+            lockCleanupTask = null;
+        }
 
         long checkInterval = Math.max(5L, plugin.getConfig().getLong("processing.check-interval-seconds", 60L));
         processingTask = plugin.getServer().getAsyncScheduler().runAtFixedRate(
@@ -307,6 +348,42 @@ public final class RewardsManager {
                 checkInterval,
                 TimeUnit.SECONDS
         );
+
+        long recoveryInterval = Math.max(10L, plugin.getConfig().getLong("processing.delivery.recovery-interval-seconds", 30L));
+        recoveryTask = plugin.getServer().getAsyncScheduler().runAtFixedRate(
+                plugin,
+                task -> {
+                    if (isRunning()) {
+                        rewardService.recoverPendingDeliveries();
+                        guildProcessor.resumeIncompleteDistributions();
+                    }
+                },
+                recoveryInterval,
+                recoveryInterval,
+                TimeUnit.SECONDS
+        );
+
+        if (plugin.getConfig().getBoolean("storage.claim-locks.cleanup-enabled", true)) {
+            long intervalMin = Math.max(5L, plugin.getConfig().getLong("storage.claim-locks.cleanup-interval-minutes", 60L));
+            int completedDays = Math.max(1, plugin.getConfig().getInt("storage.claim-locks.completed-retention-days", 7));
+            int expiredDays = Math.max(1, plugin.getConfig().getInt("storage.claim-locks.expired-retention-days", 3));
+            lockCleanupTask = plugin.getServer().getAsyncScheduler().runAtFixedRate(
+                    plugin,
+                    task -> {
+                        if (isRunning()) {
+                            long cleaned = store.cleanupClaimLocks(completedDays, expiredDays);
+                            if (cleaned > 0L) {
+                                plugin.getLogger().info(
+                                        "Claim lock retention cleanup removed " + cleaned + " expired/completed lock(s)."
+                                );
+                            }
+                        }
+                    },
+                    intervalMin,
+                    intervalMin,
+                    TimeUnit.MINUTES
+            );
+        }
 
         if (guildsHook != null && guildsHook.isAvailable()) {
             long sizeInterval = Math.max(30L, guildRewardConfig.getSizeCheckIntervalSeconds());
